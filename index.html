@@ -3215,7 +3215,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
   // 2.5 km taxi at 17 min), not because the day is better for it. Timing still wins (70-day.js arrangeBy): each order that
   // keeps them together is fitted to the day's hours, meals and end, and one is taken only when it is no later, keeps its
   // lunch as well and ends in time as the cheapest order does; a repair that must move them apart still can.
-  E.NEIGHBOUR_KM = 0.5; E.DETOUR_KM = 1; E.SIDE_ALLOW_MIN = 10; E.SIDE_END_MIN = 15;
+  E.NEIGHBOUR_KM = 0.5; E.DETOUR_KM = 1; E.SIDE_ALLOW_MIN = 15; E.SIDE_QUICK_MIN = 10; E.SIDE_END_MIN = 15; E.SIDE_FIRST_COST = 5;
   const split = seq => { for (let i = 0; i < seq.length; i++) for (let j = i + 2; j < seq.length; j++) {
     const a = seq[i], b = seq[j]; if (a.far || b.far || !E.fin(a.lat) || !E.fin(b.lat) || E.hav(a, b) > E.NEIGHBOUR_KM) continue;
     if (seq.slice(i + 1, j).some(x => E.fin(x.lat) && E.hav(x, a) > E.DETOUR_KM && E.hav(x, b) > E.DETOUR_KM)) return [i, j]; } return null; };
@@ -3598,12 +3598,19 @@ if (typeof module !== "undefined") module.exports = KEngine;
     // each order that keeps them together (60-route.js) is fitted and repaired the same way, and the best is taken when
     // timing allows: nobody later, no lunch lost or shortened, ending in time wherever the chosen order does, riding at most
     // E.SIDE_ALLOW_MIN more and ending at most E.SIDE_END_MIN later. Otherwise the order chosen above stands.
-    if (!(far.length && near.length) && E.sideOrders && E.splitNeighbours(order)) {
+    // A quick try (deciding which stops fit) allows only E.SIDE_QUICK_MIN more riding: a joined order weighed there with the
+    // full allowance made fewer picks fit (odd-trips run, Nov 28: a city day of 18 picks planned 3 fewer across the trip).
+    if (!(far.length && near.length) && E.sideOrders && E.splitNeighbours(order)) { const allow = quick ? E.SIDE_QUICK_MIN : E.SIDE_ALLOW_MIN;
       const worse = (a, b) => a.r.over > b.r.over || a.r.late > b.r.late || (!!a.noLunch && !b.noLunch) || (a.r.lunchShort || 0) > (b.r.lunchShort || 0) || (a.r.end > win.endBy && b.r.end <= win.endBy);
       let pick = null;
       for (const o0 of E.sideOrders(order, from, to, om)) { let o = o0, c = withLunch(o, win, ctx, quick); if (needs(c)) ({ order: o, cur: c } = repair(o, c, true));
-        if (E.splitNeighbours(o) || worse(c, cur) || c.r.rideMin > cur.r.rideMin + E.SIDE_ALLOW_MIN || c.r.end > cur.r.end + E.SIDE_END_MIN) continue;
-        if (!pick || cost(c) < cost(pick.c)) pick = { o, c }; }
+        if (E.splitNeighbours(o) || worse(c, cur) || c.r.rideMin > cur.r.rideMin + allow || c.r.end > cur.r.end + E.SIDE_END_MIN) continue;
+        // Of joining orders that fit about as well (within E.SIDE_FIRST_COST, about 10 minutes of riding), the one that still
+        // starts where the cheapest order starts is taken (Nov 28: the big morning visit first and its neighbour next, not
+        // the far stop first and the big visit after lunch). A start that costs more than that, a long wait for a door to
+        // open, is not held.
+        const k = cost(c) - (String(o[0].id) === String(order[0].id) ? E.SIDE_FIRST_COST : 0);
+        if (!pick || k < pick.k) pick = { o, c, k }; }
       if (pick) { order = pick.o; cur = pick.c; } }
     return cur;
   }
@@ -24255,4 +24262,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="183afd4c-1795892360";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="22d710ea-1795902369";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
