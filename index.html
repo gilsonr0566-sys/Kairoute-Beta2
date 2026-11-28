@@ -54,6 +54,10 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.5; }
+/* R-28: one keeper of the traveler's place, the app's own (render keeps what was touched where it was). The browser's own
+   keeping (scroll anchoring) is off: it picked a piece below an opening fold and threw the page up by the fold's height
+   (Nov 27, every button pressed: Trip page, "More options for this day", 367 px from under the finger). */
+body { overflow-anchor: none; }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--paper); }
 .wrap { max-width: 1180px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
 h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; line-height: 1.15; }
@@ -113,6 +117,13 @@ header.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; b
 .tabs { display: grid; grid-template-columns: repeat(4, 1fr); }
 .tab { background: none; border: 0; border-bottom: 3px solid transparent; padding: 10px 4px 9px; font-weight: 700; font-size: 0.92rem; color: var(--muted); cursor: pointer; }
 .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--route); }
+/* R-41: the Trip button blinks while details are still needed (colour and a dot only, so nothing moves) */
+.tab.needs { position: relative; animation: tabNeed 1.1s ease-in-out infinite alternate; }
+.tab.needs::after { content: ""; position: absolute; top: 6px; right: calc(50% - 22px); width: 9px; height: 9px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--card); }
+@keyframes tabNeed { from { color: var(--muted); background-color: transparent; } to { color: var(--warn); background-color: color-mix(in srgb, var(--warn) 16%, transparent); } }
+.tab.needs[aria-selected="true"] { animation-name: tabNeedOn; }
+@keyframes tabNeedOn { from { color: var(--route); background-color: transparent; } to { color: var(--warn); background-color: color-mix(in srgb, var(--warn) 16%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .tab.needs { animation: none; color: var(--warn); } }
 
 main .wrap { padding-block: 20px 64px; display: grid; gap: 18px; }
 .lede { color: var(--muted); }
@@ -282,6 +293,9 @@ input[type=text], input[type=date], input[type=time], input[type=number], select
 /* Real street map (MapLibre). The route diagram underneath shows until the map has loaded. */
 .mapslot { position: relative; }
 .mapslot .kmap { position: absolute; inset: 0; opacity: 0; pointer-events: none; transition: opacity .25s; }
+/* Until the street map is shown its buttons are not there for anyone: not for a finger, a keyboard or a screen reader
+   (every button pressed, Nov 27: Zoom in, Zoom out and "Show where I am" sat unseen under the drawn map). */
+.mapslot:not(.live) .kmap { visibility: hidden; }
 .mapslot.live { aspect-ratio: 8 / 5; min-height: 260px; width: 100%; } /* width first: on a phone, the minimum height must not push the map wider than its card */
 .mapslot.live > svg { visibility: hidden; position: absolute; inset: 0; height: 100%; }
 .mapslot.live .kmap { opacity: 1; pointer-events: auto; }
@@ -3193,19 +3207,46 @@ if (typeof module !== "undefined") module.exports = KEngine;
     }
     return seq.map(k => stops[k]);
   }
+  // NEIGHBOURS SIDE BY SIDE (rule R-44, Nov 28 2026, Richard on a city day: a famous site's museum should sit right
+  // next to the site; the plan went site, a far hill, then back to the museum). Two picked sights a short
+  // walk apart (E.NEIGHBOUR_KM) are never split by a stop well away from both (E.DETOUR_KM): the order that puts them
+  // side by side is taken when it rides at most E.SIDE_ALLOW_MIN more and ends at most E.SIDE_END_MIN later. The cheapest
+  // order can split them only through a quirk of the ride estimate (a 2 km ride walked at 27 min "costs" more than a
+  // 2.5 km taxi at 17 min), not because the day is better for it. Timing still wins (70-day.js arrangeBy): each order that
+  // keeps them together is fitted to the day's hours, meals and end, and one is taken only when it is no later, keeps its
+  // lunch as well and ends in time as the cheapest order does; a repair that must move them apart still can.
+  E.NEIGHBOUR_KM = 0.5; E.DETOUR_KM = 1; E.SIDE_ALLOW_MIN = 10; E.SIDE_END_MIN = 15;
+  const split = seq => { for (let i = 0; i < seq.length; i++) for (let j = i + 2; j < seq.length; j++) {
+    const a = seq[i], b = seq[j]; if (a.far || b.far || !E.fin(a.lat) || !E.fin(b.lat) || E.hav(a, b) > E.NEIGHBOUR_KM) continue;
+    if (seq.slice(i + 1, j).some(x => E.fin(x.lat) && E.hav(x, a) > E.DETOUR_KM && E.hav(x, b) > E.DETOUR_KM)) return [i, j]; } return null; };
+  // Every order that keeps the neighbours together, made from the cheapest one by moving one of a split pair next to the
+  // other (both ways, a few times over), within a loose bound of the estimate: the day picks among them by its real rides
+  // and clock (70-day.js arrangeBy), at most E.SIDE_ALLOW_MIN more riding.
+  function sideOrders(seq0, from, to, cost) {
+    if (seq0.length < 3 || !split(seq0)) return [];
+    const base = pathCost(seq0, from, to, cost), allow = Math.max(25, base * 0.4), out = [], seen = new Set(); // loose here: the day judges by its real rides and clock
+    const go = (seq, depth) => { const sp = split(seq); if (!sp) { const k = seq.map(x => String(x.id)).join(">"); if (!seen.has(k)) { seen.add(k); out.push(seq); } return; }
+      if (depth >= 3) return; const [i, j] = sp;
+      for (const o of [seq.slice(0, i + 1).concat([seq[j]], seq.slice(i + 1, j), seq.slice(j + 1)), seq.slice(0, i).concat(seq.slice(i + 1, j), [seq[i]], seq.slice(j))])
+        if (pathCost(o, from, to, cost) <= base + allow + 1e-9) go(o, depth + 1); };
+    go(seq0, 0);
+    return out.sort((a, b) => pathCost(a, from, to, cost) - pathCost(b, from, to, cost)).slice(0, 6);
+  }
+  E.sideOrders = sideOrders; E.splitNeighbours = split;
   // Remembered per cost function: the same stops between the same ends always give the same order, so it is worked
   // out once (a day is re-checked many times while it is fitted and filled).
   const memo = new WeakMap(), at = p => p ? p.lat + "," + p.lng : "-";
-  E.bestOrder = (stops, from, to, cost) => {
+  const order = (stops, from, to, cost, raw) => {
     if (!stops.length) return [];
     const sorted = stops.slice().sort(E.byId);
     let m = memo.get(cost); if (!m) { m = new Map(); memo.set(cost, m); }
-    const k = at(from) + ">" + at(to) + ">" + sorted.map(s => String(s.id) + "@" + at(s)).join("|"), got = m.get(k);
+    const k = (raw ? "raw>" : "") + at(from) + ">" + at(to) + ">" + sorted.map(s => String(s.id) + "@" + at(s)).join("|"), got = m.get(k);
     if (got) { const byId = new Map(sorted.map(s => [String(s.id), s])); return got.map(id => byId.get(id)); }
     const best = sorted.length <= 10 ? exact(sorted, from, to, cost) : heuristic(sorted, from, to, cost);
     m.set(k, best.map(s => String(s.id)));
     return best;
   };
+  E.bestOrder = (stops, from, to, cost) => order(stops, from, to, cost, true);
 })(KEngine);
 // Beta 2 engine, part 6c and 6d: fit one day. Takes the day's chosen stops, finds the best order, puts lunch where it
 // falls (at a real place to eat, never one used on another day), repairs the order for opening hours, drops the least
@@ -3269,7 +3310,9 @@ if (typeof module !== "undefined") module.exports = KEngine;
     // (speed, Nov 24: this scan ran for every point of every trial plan on Choose sights).
     if (!ctx.eatOpen) ctx.eatOpen = new Map();
     let open = ctx.eatOpen.get(meal);
-    if (!open) { open = ctx.eatList.filter(x => !(E.eatShut(x.f, meal) || (meal !== "Lunch" && (x.r.townLunch || x.r.inTown))) && ctx.ledger.eatFree(x.k, ctx.dayIdx))
+    // A locked day (R-43) eats where it showed when locked: only those places are weighed for that meal (none: a lunch brought).
+    const held = ctx.eatHeld ? ctx.eatHeld[meal] || new Set() : null;
+    if (!open) { open = ctx.eatList.filter(x => !(E.eatShut(x.f, meal) || (meal !== "Lunch" && (x.r.townLunch || x.r.inTown))) && ctx.ledger.eatFree(x.k, ctx.dayIdx) && (!held || held.has(x.k)))
       .map(x => ({ x, add: (x.r.fromMap ? 0.4 : 0) + (E.cafeName(x.r) ? 0.6 : 0) })); ctx.eatOpen.set(meal, open); }
     const out = [];
     const bLat = 1.5 / 110, bLng = 1.5 / (110 * Math.max(0.05, Math.cos(p.lat * Math.PI / 180))); // only places within 1.5 km are kept
@@ -3515,8 +3558,9 @@ if (typeof module !== "undefined") module.exports = KEngine;
       const ca = withLunch(a, win, ctx, quick), cb = withLunch(b, win, ctx, quick);
       order = cost(ca) <= cost(cb) ? a : b;
     }
-    let cur = withLunch(order, win, ctx, quick), pen = cost(cur);
-    if (!quick && (cur.r.late || cur.r.over || cur.noLunch === "time" || (cur.r.lunchShort > 0 && win.endBy - cur.r.end >= cur.r.lunchShort))) {
+    // The move-by-move repair (skipped when quick): run when the order is late, over, short of lunch or lunch time.
+    const needs = c => !quick && (c.r.late || c.r.over || c.noLunch === "time" || (c.r.lunchShort > 0 && win.endBy - c.r.end >= c.r.lunchShort));
+    function repair(order, cur, together) { let pen = cost(cur);
       // Each pass tries every single move from the same order and takes the best one (Nov 19: the first move that fixed a
       // late museum was taken, a sight beside the first stop sent across town and back, when swapping two museums was better).
       // A day of more than 10 stops tries each stop up to 3 places either way, in one pass (Nov 22 odd-trips run: a leaving day
@@ -3539,12 +3583,28 @@ if (typeof module !== "undefined") module.exports = KEngine;
           const c = withLunch(o, win, ctx), p = cost(c);
           // A reversed run is taken only when it rides no more than the order it replaces (it is there to undo a zig-zag).
           if (ci >= nMoves && c.r.rideMin > cur.r.rideMin + 1) continue;
+          // Neighbours side by side (R-44): an order made to keep two picks a short walk apart together is repaired
+          // only by moves that keep them together (the day then weighs it against the cheapest order, below).
+          if (together && E.splitNeighbours(o)) continue;
           if (p < pen - 1e-6 && (!best || p < best.p - 1e-6)) best = { o, c, p };
         }
         if (!best) break;
         order = best.o; cur = best.c; pen = best.p;
       }
-    }
+      return { order, cur }; }
+    let cur = withLunch(order, win, ctx, quick);
+    if (needs(cur)) ({ order, cur } = repair(order, cur));
+    // Neighbours side by side (R-44): when the day still splits two picks a short walk apart by a stop well away from both,
+    // each order that keeps them together (60-route.js) is fitted and repaired the same way, and the best is taken when
+    // timing allows: nobody later, no lunch lost or shortened, ending in time wherever the chosen order does, riding at most
+    // E.SIDE_ALLOW_MIN more and ending at most E.SIDE_END_MIN later. Otherwise the order chosen above stands.
+    if (!(far.length && near.length) && E.sideOrders && E.splitNeighbours(order)) {
+      const worse = (a, b) => a.r.over > b.r.over || a.r.late > b.r.late || (!!a.noLunch && !b.noLunch) || (a.r.lunchShort || 0) > (b.r.lunchShort || 0) || (a.r.end > win.endBy && b.r.end <= win.endBy);
+      let pick = null;
+      for (const o0 of E.sideOrders(order, from, to, om)) { let o = o0, c = withLunch(o, win, ctx, quick); if (needs(c)) ({ order: o, cur: c } = repair(o, c, true));
+        if (E.splitNeighbours(o) || worse(c, cur) || c.r.rideMin > cur.r.rideMin + E.SIDE_ALLOW_MIN || c.r.end > cur.r.end + E.SIDE_END_MIN) continue;
+        if (!pick || cost(c) < cost(pick.c)) pick = { o, c }; }
+      if (pick) { order = pick.o; cur = pick.c; } }
     return cur;
   }
   // What gives way first: the app's own additions, then the traveler's picks in town, and last a day out of town the
@@ -3979,6 +4039,8 @@ if (typeof module !== "undefined") module.exports = KEngine;
       // Every stop on a plan is a pick: the traveler's, or the app's starting picks on a day they haven't touched (shown
       // ticked). Nothing is optional (Nov 18, Richard).
       const it = { t: x.t, id: x.t === "meal" ? null : x.id, name: x.name, at: x.at, min: x.min, bonus: false, along: false, meal: x.meal || null, late: x.late || 0 };
+      // A visit the fit shortened keeps, for a lock (R-43), its fitted length and the length it had before.
+      if (x.t === "stop") { const k = byId.get(String(x.id)); if (k && k.trimmed && E.fin(k.minutes)) { it.fitMin = k.minutes; it.trimmedFrom = k.trimmed; } }
       if (x.wait) it.wait = x.wait; if (x.freeBefore) it.freeBefore = x.freeBefore; if (x.early) it.early = x.early; if (x.chosen) it.chosen = true; if (x.pinned) it.pinned = true; if (x.booked) it.booked = true;
       // A fixed step of the day's start that takes the traveler somewhere (the cable car up from a tender landing): with no
       // stop after it, the free time is spent there and the way back starts there.
@@ -4149,7 +4211,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
     }
     return out;
   };
-  const planAll = bucket => {
+  const planAllRaw = bucket => {
     const prefs = bucket.prefs || {}, style = bucket.style || "mix", tr = E.makeTravel(prefs, bucket.legModes, bucket.legs, bucket.transit, bucket.answers, E.piersOf(bucket), bucket.routes), ledger = E.makeLedger();
     // On a day with a time to be back (a ship, a train or a plane), a guide's ride time that may be about another spot than
     // the map's is kept on every ride to or from that place, not only the ride back (R-12; Nov 24 review of the rule: if the
@@ -4163,26 +4225,40 @@ if (typeof module !== "undefined") module.exports = KEngine;
     // A pick closed on its own day moves to another day in the same place when it's open then (never onto or off a
     // day the traveler locked, nor onto a day they made their own: a list they set, or emptied, stays theirs), and the
     // plan says so.
+    // R-43 (Nov 28, Richard's Jun 30: he tapped the heart and the app took a church off the day): a day the traveler
+    // locked (the heart) is planned from exactly what it showed when locked: its stops in their order (with the sights
+    // folded into them) and nothing added. Locking changes no plan, this day's or any other's: the days are still planned
+    // in date order, as before the tap, and a sight that moved onto the locked day before the tap still moves there. Its
+    // stops are kept for it, so no other day takes them later. Only safety can still take a stop off (closed that date, or
+    // the day would run past its time to be back), and the plan says why (dropWhy). A time change unlocks it (the app
+    // sends no lock then, and the screen says what changed).
+    const pinOf = d => d && d.locked && Array.isArray(d.locked.picks) && d.locked.picks.length ? d.locked : null;
+    const pins = days.map(pinOf), pinHas = (k, id) => !!(pins[k] && pins[k].picks.map(String).includes(String(id)));
+    const pinned = days.map((d, i) => { const p = pins[i]; if (!p) return d; const order = (p.order || []).map(String);
+      // (Its picks keep what they were: the traveler's own stay theirs, the app's stay the app's, so each is fitted as before.)
+      return Object.assign({}, d, { only: p.picks.slice(), order: order.length > 1 ? order : null, pinned: true }); });
     const sel = days.map(d => (d.selected || []).slice()), movedTo = new Map();
     const findSite = (city, id) => city && ((city.sites || []).find(s => String(s.id) === String(id)) || (city.farther || []).find(s => String(s.id) === String(id)));
     const openOn = (s, j) => wins[j] && !wins[j].error && E.allowed(s, prefs, (days[j].sites || {})[s.id] || null, wins[j]);
-    days.forEach((d, i) => { if (d.locked || !wins[i] || wins[i].error) return; const city = guides[d.city];
-      for (const id of (d.selected || []).slice().sort()) { const s = findSite(city, id); if (!s || openOn(s, i)) continue;
-        const j = days.findIndex((e, k) => k !== i && e.city === d.city && !e.locked && !e.own && openOn(s, k) && !sel[k].map(String).includes(String(id)));
+    // (A locked day gives up no stop of its own and takes only the ones it showed: R-43.)
+    days.forEach((d, i) => { if (!wins[i] || wins[i].error) return; const city = guides[d.city];
+      for (const id of (d.selected || []).slice().sort()) { if (pinHas(i, id)) continue; const s = findSite(city, id); if (!s || openOn(s, i)) continue;
+        const j = days.findIndex((e, k) => k !== i && e.city === d.city && (pins[k] ? pinHas(k, id) : !e.own) && openOn(s, k) && !sel[k].map(String).includes(String(id)));
         if (j < 0) continue; sel[i] = sel[i].filter(x => String(x) !== String(id)); sel[j].push(id); movedTo.set(String(id), { from: i, to: j, name: s.name }); } });
     // A pick that stands inside an area picked for another day (a temple on a hilltop site) moves to that day: one
     // walk, not two trips. Never onto or off a locked day; the plan says so.
-    days.forEach((d, i) => { if (d.locked || !wins[i] || wins[i].error) return; const city = guides[d.city]; if (!city) return;
+    days.forEach((d, i) => { if (!wins[i] || wins[i].error) return; const city = guides[d.city]; if (!city) return;
       const g = E.makeGroups((city.sites || []).concat((city.farther || []).map(x => Object.assign({}, x, { far: true }))));
-      for (const id of sel[i].slice().sort()) { const h = g.groupOf.get(String(id)); if (h == null || sel[i].map(String).includes(String(h))) continue;
-        const j = days.findIndex((e, k) => k !== i && e.city === d.city && !e.locked && sel[k].map(String).includes(String(h)) && wins[k] && !wins[k].error);
+      for (const id of sel[i].slice().sort()) { if (pinHas(i, id)) continue; const h = g.groupOf.get(String(id)); if (h == null || sel[i].map(String).includes(String(h))) continue;
+        const j = days.findIndex((e, k) => k !== i && e.city === d.city && (!pins[k] || pinHas(k, id)) && sel[k].map(String).includes(String(h)) && wins[k] && !wins[k].error);
         if (j < 0) continue;
         const s = findSite(city, id), hs = findSite(city, h); if (!s || !hs || !openOn(s, j)) continue;
         sel[i] = sel[i].filter(x => String(x) !== String(id)); if (!sel[j].map(String).includes(String(id))) sel[j].push(id);
         movedTo.set(String(id), { from: i, to: j, name: s.name, inside: hs.name }); } });
     const WEEKDAY = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     const dayWord = j => { const t = Date.parse(String(days[j].date || "") + "T12:00:00Z"); return E.fin(t) ? WEEKDAY[new Date(t).getUTCDay()] : "another day"; };
-    const order = days.map((d, i) => i).sort((a, b) => (days[b].locked ? 1 : 0) - (days[a].locked ? 1 : 0) || a - b);
+    // Days are planned in date order, locked or not (R-43: a lock never changes the order, so it changes no other day).
+    const order = days.map((d, i) => i);
     // A sight the traveler picked for a day is kept for that day: no other day adds it on its own.
     const wishDay = new Map();
     for (const i of order) for (const id of sel[i]) if (!wishDay.has(String(id))) wishDay.set(String(id), i);
@@ -4217,9 +4293,12 @@ if (typeof module !== "undefined") module.exports = KEngine;
       for (const [m, g] of groups.groupOf) { const gd = wishDay.has(String(g)) ? wishDay.get(String(g)) : areaDay.get(key + "|" + g);
         if (gd != null && !wishDay.has(String(m)) && E.ownStop(byId.get(String(m)), picked)) areaDay.set(key + "|" + m, gd); }
     }
+    // A locked day's stops are its own (R-43), set only now: the stay's areas above are shared out from the picks as they
+    // were before the lock, so locking one day moves no area onto or off another. No other day takes them or its places to eat.
+    pins.forEach((p, i) => { if (!p) return; p.picks.forEach(id => ledger.claimSight(id, i, "locked")); Object.values(p.meals || {}).forEach(ns => (ns || []).forEach(n => ledger.claimEat(E.eatKey(n), i, "locked"))); });
     // Plan one day. again: the day's stops from the first pass, now free to fill from any sight still unused.
     const planDay = (i, again) => {
-      const d = days[i];
+      const d = pinned[i];
       if (d.noShore || d.type === "sea") return { plan: { i, error: "At sea or staying aboard: no time ashore." } };
       const win = wins[i], tr = win && win.hard ? trHard() : trAll;
       if (win.error) return { plan: Object.assign({ i, error: win.error }, win.askNight ? { askNight: true, depAt: win.depAt } : {}, win.askArrive ? { askArrive: true } : {}, win.askLeaveTime ? { askLeaveTime: true } : {}) };
@@ -4255,6 +4334,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
       // Opening hours of every place lunch can go to, a nearby town's too (Nov 23 gate: Komokieras in Sitges).
       const dayEats = (city.restaurants || []).concat(townLunch).filter(r => !E.genericEat(r.name)).sort((a, b) => E.eatKey(a.name).localeCompare(E.eatKey(b.name)));
       const ctx = { single: (byCity.get(d.city) || [i]).length === 1, tr, ledger, dayIdx: i, siteDay, eats: dayEats, eatFacts: E.eatFactsFor(d, dayEats), mealPrefs: E.mealInput(d) };
+      if (d.pinned && d.locked.meals) { ctx.eatHeld = {}; for (const m of ["Lunch", "Dinner"]) ctx.eatHeld[m] = new Set((d.locked.meals[m] || []).map(n => E.eatKey(n))); }
       // May this day add a sight on its own? Not one used on another day, picked for another day, or in another
       // day's area, unless that day is already planned and left it over.
       const doneDay = j => j == null || j === i || out[j] != null;
@@ -4326,7 +4406,9 @@ if (typeof module !== "undefined") module.exports = KEngine;
         // fewer sights than the owner's (Nov 23 outside test): every member must see the owner's stops. A stop that can't
         // be visited safely here still drops, as on any day; nothing is added.
         if (Array.isArray(d.only)) { const w = new Map(wishes.map(s => [String(s.id), s]));
-          picks = d.only.map(id => w.get(String(id)) || pool.find(s => String(s.id) === String(id))).filter(Boolean); }
+          picks = d.only.map(id => w.get(String(id)) || pool.find(s => String(s.id) === String(id))).filter(Boolean);
+          // A locked day keeps each visit's length as it showed (a town visit shortened to fit, a long one given the spare time).
+          const mins = d.pinned && d.locked && d.locked.mins; if (mins) picks = picks.map(s => { const m = mins[s.id]; return Array.isArray(m) && E.fin(m[0]) && m[0] > 0 && m[0] < (s.minutes || 0) ? Object.assign({}, s, { minutes: m[0], trimmed: E.fin(m[1]) ? m[1] : s.minutes }) : s; }); }
         autoIds = new Set(wishes.length ? [] : picks.map(s => String(s.id)));
       }
       // Straight from the plane to the ship (under 3 h left with a safe margin): no sightseeing at all, the app's or the
@@ -4350,7 +4432,9 @@ if (typeof module !== "undefined") module.exports = KEngine;
       else again.kept.forEach(k => (k.folded || []).forEach(x => foldedIds.add(String(x.id))));
       { const walks = new Map(); picks.forEach(p => { const w = (p.folded || []).filter(x => x.walk).map(x => String(x.id)); if (w.length) walks.set(String(p.id), w); });
         if (walks.size) { const base = ctx.siteDay; ctx.siteDay = id => E.walkHours(base(id), (walks.get(String(id)) || []).map(m => base(m))); } }
-      const fitOf = pk => E.fitDay(d.cleared ? Object.assign({}, d, { fillTime: false }) : d, win, pk, foldedIds.size ? pool.filter(s => !foldedIds.has(String(s.id))) : pool, ctx);
+      // A locked day adds no sight (R-43): nothing to add from but its own stops.
+      const fitPool = d.pinned ? pool.filter(s => d.only.map(String).includes(String(s.id))) : pool;
+      const fitOf = pk => E.fitDay(d.cleared ? Object.assign({}, d, { fillTime: false }) : d, win, pk, foldedIds.size ? fitPool.filter(s => !foldedIds.has(String(s.id))) : fitPool, ctx);
       let fit = fitOf(picks);
       // A walk shortened for sights inside it that are stops of their own gets its time back when those stops don't make the
       // day (Nov 24 review: "La Rambla gets 30 min, the walk between Plaça de Catalunya and Plaça Reial, which are stops of
@@ -4521,8 +4605,8 @@ if (typeof module !== "undefined") module.exports = KEngine;
       plan.folded = [].concat(...fit.kept.map(s => (s.folded || []).map(x => x.id)));
       // A visit that didn't fit takes what was folded into it along (never dropped silently).
       // Each sight the day gave up, with the one reason the planner knows (closed, opens too late, the numbers of the time).
-      plan.dropWhy = {}; if (!d.wantsOnly) fit.dropped.forEach(x => { plan.dropWhy[x.id] = x.needs && x.why === "didn't fit in the time" ? x.needs : x.why; });
-      plan.dropped = d.wantsOnly ? [] : [].concat(...fit.dropped.map(x => [x.id].concat(((picks.find(p => String(p.id) === String(x.id)) || {}).folded || []).map(f => f.id)))); if (Object.keys(ways).length) plan.waysToFit = ways; plan.explain = explain.concat(lunchNote ? [lunchNote] : []);
+      plan.dropWhy = {}; if (!d.wantsOnly || d.pinned) fit.dropped.forEach(x => { plan.dropWhy[x.id] = x.needs && x.why === "didn't fit in the time" ? x.needs : x.why; });
+      plan.dropped = d.wantsOnly && !d.pinned ? [] : [].concat(...fit.dropped.map(x => [x.id].concat(((picks.find(p => String(p.id) === String(x.id)) || {}).folded || []).map(f => f.id)))); if (Object.keys(ways).length) plan.waysToFit = ways; plan.explain = explain.concat(lunchNote ? [lunchNote] : []);
       // A day out over lunchtime with no lunch on it says so on the timeline too, on the visit lunchtime falls in (or the
       // first one after it), not only in the day's notes (Nov 23: a day trip to a town with no time for lunch).
       if (lunchNote && !(plan.items || []).some(x => x.t === "meal" && /lunch/i.test(String(x.label || x.meal || x.name || "")))) { const st = (plan.items || []).filter(x => x.t === "stop" && E.fin(x.at));
@@ -4536,8 +4620,8 @@ if (typeof module !== "undefined") module.exports = KEngine;
     for (const i of order) { if (skip(i)) { done[i] = { plan: null, sightIds: [], eatIds: [], kept: [] }; continue; } done[i] = planDay(i, null); out[i] = done[i].plan; }
     // Second pass: a day with spare time takes sights no day used (an area's leftovers, a later day's surplus).
     for (const i of order) {
-      const was = done[i], d = days[i];
-      if (skip(i) || !was.kept || was.win.straight || d.fillTime === false || d.cleared) continue;
+      const was = done[i], d = pinned[i];
+      if (skip(i) || pins[i] || !was.kept || was.win.straight || d.fillTime === false || d.cleared) continue;
       was.sightIds.forEach(id => ledger.release(id, i)); was.eatIds.forEach(k => ledger.releaseEat(k, i));
       const keepsAll = r => r.kept && was.kept.every(s => r.kept.some(k => String(k.id) === String(s.id)));
       const undo = r => { if (r.sightIds) { r.sightIds.forEach(id => ledger.release(id, i)); r.eatIds.forEach(k => ledger.releaseEat(k, i)); } };
@@ -4656,6 +4740,29 @@ if (typeof module !== "undefined") module.exports = KEngine;
     // Each line's kind, for the screens: "act" when the traveler has something to decide or do, "free" for the time left,
     // "info" for the rest. Read from the planner's own sentences, in one place.
     out.forEach(p => { if (p && p.explain) p.explainKind = p.explain.map(E.explainKind); });
+    return out;
+  };
+  // R-43: locking a day (the heart) changes no plan. The trip is first planned as if nothing were locked: a locked day
+  // whose plan is still what it showed when locked (the same stops in the same order, the same places to eat) is that
+  // plan, so the tap itself can never change a day. Only a locked day whose plan has drifted (new guide data, ride times,
+  // another day's change) is planned again from its lock (planAllRaw's pins), and then again for any locked day that pin
+  // moved, a few rounds at most. Each locked day's plan says whether it was kept as locked (lockKept) or held by its pins.
+  const lockSame = (p, L) => { if (!p || p.error || !p.items) return false;
+    const st = p.items.filter(x => x.t === "stop").map(x => String(x.id)), want = (L.order || []).map(String);
+    if (st.length !== want.length || st.some((x, k) => x !== want[k])) return false;
+    const eat = m => p.items.filter(x => (m === "Lunch" ? x.t === "meal" && x.meal === "Lunch" : x.t === "evening" || (x.t === "meal" && x.meal === "Dinner")) && !x.packed && !x.onBoard).map(x => E.eatKey(x.name || "")).sort().join("|");
+    const had = m => ((L.meals || {})[m] || []).map(n => E.eatKey(n)).sort().join("|");
+    return !L.meals || (eat("Lunch") === had("Lunch") && eat("Dinner") === had("Dinner")); };
+  const planAll = bucket => {
+    const days = bucket.days || [], lockOf = d => d && d.locked && Array.isArray(d.locked.picks) && d.locked.picks.length ? d.locked : null;
+    if (!days.some(lockOf)) return planAllRaw(bucket);
+    const held = new Set(), run = () => planAllRaw(Object.assign({}, bucket, { days: days.map((d, i) => held.has(i) || !d.locked ? d : Object.assign({}, d, { locked: null })) }));
+    let out = run();
+    for (let round = 0; round < 4; round++) {
+      const drift = days.map((d, i) => i).filter(i => lockOf(days[i]) && !held.has(i) && !lockSame(out[i], days[i].locked));
+      if (!drift.length) break; drift.forEach(i => held.add(i)); out = run();
+    }
+    out.forEach((p, i) => { if (p && lockOf(days[i])) { p.lockKept = !held.has(i); p.lockHeld = held.has(i); } });
     return out;
   };
   // The whole trip, place by place. Days in different places share nothing (a sight, a place to eat and a day trip
@@ -7855,7 +7962,7 @@ function suggestNow(d) {
   const c = cityFor(d); if (!suggestMsg || !suggestFor || !c || suggestFor.c !== c || suggestFor.sig !== citySig(c)) return "";
   return suggestMsg;
 }
-let movedNote = ""; // "Sorrento moved here from Mon Jul 12." after picking a sight planned on another day
+let movedNote = "", movedAt = ""; // "Sorrento moved here from Mon Jul 12." after picking a sight planned on another day
 // A pick that doesn't fit the day never stays ticked (Richard, Nov 14). When a pick stops fitting (the day's
 // hours, rides or opening times changed), it comes off, and the list and the Day plan say why, with a one-tap
 // way to fit it back in (swap it for a stop, or see it on another day).
@@ -10100,7 +10207,9 @@ const hasKey = n => !!n && keyOf(n).length >= 3;
 const sameSight = (x0, s0) => { const x = ownNamed(x0), s = ownNamed(s0); return nameMatch(x.name, s.name) || nameMatch(s.name, x.name) || !!(hasKey(x.local) && (nameMatch(x.local, s.name) || (hasKey(s.local) && keyOf(s.local) === keyOf(x.local)))) || !!(x.wd && s.wd && x.wd === s.wd); };
 function famousGaps(city, src) {
   const top = famousTop(city, src), bar = famousMustBar(top), all = allSites(city);
-  return { top, bar, missing: top.filter(x => !all.some(s => sameSight(x, s))), hidden: (city.sites || []).filter(s => s.quick && top.some(x => sameSight(x, s))) };
+  // A famous place that is part of a bigger visit on the list is not missing: it is seen there (R-16, the Erechtheion).
+  const inside = x => all.some(s => (s.merged || []).some(m => m && sameSight(x, m))) || !!(x.wd && KEngine.fin(x.lat) && srcWholeOf(Object.assign({}, x), src, all));
+  return { top, bar, missing: top.filter(x => !all.some(s => sameSight(x, s)) && !inside(x)), hidden: (city.sites || []).filter(s => s.quick && top.some(x => sameSight(x, s))) };
 }
 const famousFilling = {};
 function famousRepair(city, src) {
@@ -10173,7 +10282,9 @@ function fillsEarly(c) {
 }
 function restoreFills(city, list) {
   if (!Array.isArray(list)) return 0; let n = 0;
-  for (const st of list) if (st && st.name && st.id && !farUntimed(st) && !allSites(city).some(s => s.id === st.id || sameSight(st, s))) { (st.far ? (city.farther = city.farther || []) : city.sites).push(recheckSight(Object.assign({}, st), city)); n++; }
+  // A fill already seen inside a bigger visit (R-16) stays there: never back as a sight of its own.
+  const folded = st => allSites(city).some(s => (s.alias || []).includes(st.id) || (s.merged || []).some(m => m && (m.id === st.id || sameSight(st, m))));
+  for (const st of list) if (st && st.name && st.id && !farUntimed(st) && !allSites(city).some(s => s.id === st.id || sameSight(st, s)) && !folded(st)) { (st.far ? (city.farther = city.farther || []) : city.sites).push(recheckSight(Object.assign({}, st), city)); n++; }
   return n;
 }
 // Famous day trips the guide left out (Naples without Vesuvius or Amalfi, Messina without Etna): the writer lists only
@@ -11640,6 +11751,10 @@ function placeRel(a, b) { a = ownNamed(a); b = ownNamed(b);
 function samePlace(a, b) { return placeRel(a, b) === "same"; }
 if (typeof window !== "undefined") window.__kairoutePlaceRel = (a, b, city) => { const was = placeCity; placeCity = city ? new Set(placeWords0(city)) : null; try { return [placeRel(a, b), placeRel(b, a), placeWords(a.name), placeWords(b.name), placeKind(a), placeKind(b), placeWords(a.name).map(isFeat)]; } finally { placeCity = was; } };
 if (typeof window !== "undefined") window.__kairouteDedupe = (sites, farther) => { const c = { sites: JSON.parse(JSON.stringify(sites || [])), farther: JSON.parse(JSON.stringify(farther || [])) }; const n = dedupeSites(c); return { n, kept: allSites(c).map(x => ({ name: x.name, alias: x.alias || [], lookFor: x.lookFor || [] })) }; };
+// Check hook (R-16 inside a bigger visit): one city's whole list through the one end check, with its sources as the app
+// holds them; returns the city as the traveler's lists would show it.
+if (typeof window !== "undefined") window.__kairouteFoldCity = (c0, src) => { const c = JSON.parse(JSON.stringify(c0)), k = keyOf(c.city || ""), had = k in fameAsked, was = fameAsked[k];
+  if (src) fameAsked[k] = src; try { dedupeSites(c); } finally { if (had) fameAsked[k] = was; else delete fameAsked[k]; } return c; };
 // Every guide the app holds, checked for two sights that are one place (for the safety net).
 // Missing-sights audit (live check): for every guide the app holds, the sources' best-known places (the town's top 15
 // and the top 8 day trips) and where each is in the guide: its own sight, folded into another (and how far apart), or
@@ -11668,7 +11783,7 @@ if (typeof window !== "undefined") window.__kairouteTwins = () => { ensureBuilti
 if (typeof window !== "undefined") window.__kairouteDupScan = () => { ensureBuiltins(); const out = []; const seen = new Set(); for (const k in cities) { const c = cities[k]; if (!c || seen.has(c)) continue; seen.add(c); const all = allSites(c); for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) { const r = placeRel(all[i], all[j]) || placeRel(all[j], all[i]); if (r) out.push(c.city + ": " + all[i].name + " / " + all[j].name + " (" + r + ")"); } } return out; };
 // Removes repeats and parts from a guide: of two names for one place the better known (a must-see, then the one
 // with more written about it) stays; a part goes into the bigger place's "look for" list.
-const DEDUPE_V = 5; const dedupeLog = []; // 4: the city's own name tells nothing apart (Acropolis of Athens); 5: source ids and local names taken only from sure matches (old ones dropped, so wrong merges are undone); dedupeLog: what was folded, for the review tools
+const DEDUPE_V = 6; const dedupeLog = []; // 4: the city's own name tells nothing apart (Acropolis of Athens); 5: source ids and local names taken only from sure matches (old ones dropped, so wrong merges are undone); dedupeLog: what was folded, for the review tools
 // Ids and local names a saved guide took from a loose source match can't be told from good ones, so all are dropped
 // (folded copies too) and taken again, sure matches only, when the sources next load.
 function dropSourceIds(c) { for (const x of allSites(c)) { delete x.wd; delete x.local; for (const m of x.merged || []) { delete m.wd; delete m.local; } } }
@@ -11703,6 +11818,16 @@ function dedupeSites0(c) {
     if (small.id != null && small.id !== big.id) (c.folds = c.folds || []).push({ from: small.id, to: big.id, name: small.name, into: big.name, rel: r });
     gone.add(small); n++;
   }
+  // A sight inside a bigger visit's grounds, however it got on the list, is seen in that visit (R-16, Nov 28: the
+  // Erechtheion and the Theatre of Dionysus offered beside the Acropolis; source-sights.js, srcInsideOf).
+  { const src0 = typeof fameAsked !== "undefined" && c.city ? fameAsked[keyOf(c.city)] : null, src = src0 && src0 !== true ? src0 : null;
+    for (const small of (c.sites || []).slice()) { if (gone.has(small)) continue; const big = srcInsideOf(small, c, src, gone); if (!big || gone.has(big)) continue;
+      try { dedupeLog.push({ city: c.city || "", kept: big.name, gone: small.name, rel: "inside" }); } catch (e) {}
+      big.lookFor = [...new Set([...(big.lookFor || []), small.name])].slice(0, 8); big.alias = [...new Set([...(big.alias || []), small.id])];
+      big.mustSee = big.mustSee || small.mustSee; srcPartTime(big, small);
+      { const copy = Object.assign({}, small); delete copy.merged; copy.inside = true; big.merged = (big.merged || []).filter(x => x.id !== copy.id).concat([copy]); }
+      if (small.id != null && small.id !== big.id) (c.folds = c.folds || []).push({ from: small.id, to: big.id, name: small.name, into: big.name, rel: "part" });
+      gone.add(small); n++; } }
   if (n) { c.sites = (c.sites || []).filter(x => !gone.has(x)); c.farther = (c.farther || []).filter(x => !gone.has(x)); }
   return n;
 }
@@ -11712,6 +11837,8 @@ function undoMerges(c, key) {
   let back = 0;
   for (const list of [c.sites || [], c.farther || []]) for (const big of list.slice()) {
     for (const m of (big.merged || []).slice()) { if (placeRel(m, big) || placeRel(big, m)) continue;
+      if (m.inside && srcInsideOf(m, { city: c.city, sites: [big] }, null, null) === big) continue;   // still inside it (R-16)
+      if (m.inside) srcPartTime(big, m, true);
       big.merged = big.merged.filter(x => x !== m); big.alias = (big.alias || []).filter(x => x !== m.name && x !== m.id); big.lookFor = (big.lookFor || []).filter(x => x !== m.name);
       list.push(m); back++; try { dedupeLog.push({ city: c.city || "", kept: big.name, gone: m.name, rel: "undone" }); } catch (e) {} }
     const copies = new Set((big.merged || []).map(x => x.name));
@@ -11924,7 +12051,7 @@ function coachDone() { coachStep = -1; try { localStorage.setItem("kairoute.intr
 // Re-renders of the same screen keep each panel where it was; toTop() sends them all back to the top.
 let paneMemo = { key: "", pos: {} };
 function panes() { return [document.getElementById("view"), ...document.querySelectorAll("#view .pane[data-pane]")].filter(Boolean); }
-function toTop() { window.scrollTo(0, 0); panes().forEach(el => { el.scrollTop = 0; }); }
+function toTop() { holdOff = renderNo; window.scrollTo(0, 0); panes().forEach(el => { el.scrollTop = 0; }); }
 // A redraw that only moves to another day or screen (or brings news that can't change a plan) keeps the plans
 // already made; any other redraw follows a change, so plans are made fresh (see planStore).
 // Speed: answers from the internet (rides, ratings, restaurants, weather, events, the guide's walk-throughs) often
@@ -11936,7 +12063,8 @@ if (typeof window !== "undefined") { const touched = () => { lastTouch = Date.no
   // The traveler's own hands only (a scroll the app makes itself after a redraw doesn't count).
   ["pointerdown", "touchstart", "touchmove", "wheel", "keydown", "click"].forEach(t => window.addEventListener(t, touched, { capture: true, passive: true }));
   // While a finger or the mouse button is down, a redraw would swap the button under it and the tap would be lost.
-  window.addEventListener("pointerdown", () => { pressing = true; }, { capture: true, passive: true });
+  window.addEventListener("pointerdown", e => { pressing = true; touchMark(e.target, true); }, { capture: true, passive: true });
+  ["change", "input"].forEach(t => window.addEventListener(t, e => touchMark(e.target), { capture: true, passive: true }));
   // A click also means the finger is up: a release the page never hears (the button under it redrawn away, a tap
   // the browser turned into a click on its own) must not leave every redraw and the offline check waiting forever.
   ["pointerup", "pointercancel", "click"].forEach(t => window.addEventListener(t, () => { pressing = false; lastTouch = Date.now(); }, { capture: true, passive: true })); }
@@ -11964,6 +12092,121 @@ function renderKeep() { const was = planKeep; planKeep = true; try { render(); }
 // position back afterwards undid that whenever something above the card had changed size, and the cards jumped
 // (Nov 27, Richard: "jumping again" once classic day trips and faster answers arrived while the page was open).
 let renderSpotted = false;
+// R-28 on every screen (Choose sights keeps its own card rule, viewSpot): the thing the traveler last touched stays
+// where it was on screen through every redraw of the same screen, the one its own tap causes and any later one. A
+// redraw swaps every piece of the page for a new one, so the thing is found again by what it is (its id, its data,
+// its name), else by the nearest piece around it that can be told apart. Where the page cannot scroll far enough to
+// make up for something above that went away or came in, the page keeps that much room until the screen is left
+// (Nov 27, every button pressed: the example trip's note went away on the first change to any day and every control
+// below it moved up 106 to 189 px from under the finger). A note at the top of a screen stays until the traveler
+// closes it or leaves the screen (tripNote): it never goes away as a side effect of a tap elsewhere.
+let touchEl = null, touchRef = null, touchWas = null, touchText = "", touchListy = false, touchNear = [], touchNearUp = 0, holdOn = "", tripNote = false, holdRoom = { key: "", pane: "", top: 0, end: 0 }, holdOff = -1;
+const holdKeyOf = el => { const ds = Object.keys(el.dataset).filter(k => !/^press/.test(k)).sort().map(k => k + "=" + el.dataset[k]).join(","); return el.tagName + "|" + (el.id || "") + "|" + ds + "|" + (el.getAttribute("name") || "") + (el.id || ds ? "" : "|" + (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40)); };
+const holdAll = key => [...document.querySelectorAll("#view " + key.split("|")[0])].filter(o => holdKeyOf(o) === key);
+const holdScroller = nx => { let p = nx.parentElement; while (p && p !== document.body && !(p.scrollHeight > p.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement; return p && p !== document.body && p !== document.documentElement ? p : null; };
+const holdAt = p => (p ? p.scrollTop : window.scrollY);
+function touchMark(t, press) {
+  if (!t || !t.closest || !t.closest("#view")) return;
+  const el = t.closest("button, a, input, select, textarea, summary, label, [data-act], [role=button]") || t;
+  if (press || el !== touchEl) touchNear = touchNearOf(el);
+  { const names = o => Object.keys(o.dataset).filter(k => !/^press/.test(k)).sort().join(","), mine = names(el); touchListy = false;
+    if (mine) for (const o of document.querySelectorAll("#view " + el.tagName)) if (o !== el && names(o) === mine && holdKeyOf(o) !== holdKeyOf(el)) { touchListy = true; break; } }
+  // Where it was under the finger, for a press that changes the page before the redraw (text size, a setting).
+  try { touchWas = { top: el.getBoundingClientRect().top, at: holdAt(holdScroller(el)), t: performance.now() }; } catch (e) { touchWas = null; }
+  touchEl = el; touchRef = null; touchText = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80);
+  try { const chain = []; for (let a = el; a && a.id !== "view" && chain.length < 5; a = a.parentElement) if (a === el || a.id || Object.keys(a.dataset).some(k => !/^press/.test(k))) { const key = holdKeyOf(a); chain.push([key, holdAll(key).indexOf(a)]); } touchRef = chain; } catch (e) {}
+}
+// When the thing touched is gone after the redraw (a menu that closes, a choice that is taken, a card that shuts),
+// what was on the screen next to the finger stays where it was instead: the named things in sight, nearest first,
+// each the only one of its kind on the page. Things above the finger come first: when the thing pressed goes away,
+// what is below it closes up and what is above it stays.
+function touchNearOf(el) {
+  try {
+    const c0 = el.getBoundingClientRect(), mid = (c0.top + c0.bottom) / 2, cand = [], count = new Map();
+    for (const a of document.querySelectorAll("#view *")) {
+      if (!a.id && !Object.keys(a.dataset).some(k => !/^press/.test(k))) continue;
+      const key = holdKeyOf(a); count.set(key, (count.get(key) || 0) + 1);
+      if (a.contains(el) || el.contains(a)) continue;
+      const r = a.getBoundingClientRect(); if (!r.height || r.height > innerHeight * 0.4 || r.bottom < 0 || r.top > innerHeight) continue;
+      cand.push([key, Math.abs((r.top < mid && r.bottom > mid ? mid : r.top) - mid) + r.height / 1000 + (r.top > mid ? 1e5 : 0), a]);
+    }
+    const pinned = a => { for (; a && a.id !== "view"; a = a.parentElement) if (/sticky|fixed/.test(getComputedStyle(a).position)) return true; return false; };
+    const near = cand.filter(c => count.get(c[0]) === 1).sort((a, b) => a[1] - b[1]).slice(0, 60).filter(c => !pinned(c[2])).slice(0, 16);
+    touchNearUp = near.filter(c => c[1] < 1e5).length; return near.map(c => c[0]);
+  } catch (e) { return []; }
+}
+function touchSpot(pkey) {
+  if (!touchRef || !touchRef.length) return null;
+  const chain = [];
+  const shown = a => !!(a && a.getClientRects().length), pinnedAt = a => { for (; a && a.id !== "view"; a = a.parentElement) if (/sticky|fixed/.test(getComputedStyle(a).position)) return true; return false; };
+  touchRef.forEach(([key, n], i) => { const a = i === 0 && touchEl && touchEl.isConnected ? touchEl : holdAll(key)[n]; if (shown(a)) chain.push([key, n, a.getBoundingClientRect().top, a, 0, i === 0 ? touchText : "", i > 0]); });
+  // A pinned thing does not scroll. A bar pinned to the page that is still there after the redraw needs nothing; an
+  // open menu floats over the page, and the page behind it stays put through the things next to the finger.
+  if (chain.length && chain[0][0] === touchRef[0][0] && touchWas && performance.now() - touchWas.t < 1500 && Math.abs(holdAt(holdScroller(chain[0][3])) - touchWas.at) < 1) chain[0][2] = touchWas.top;
+  const floatKey = chain.length && chain[0][0] === touchRef[0][0] && pinnedAt(chain[0][3]) ? chain[0] : null;
+  const floatOver = !!floatKey && (() => { for (let a = floatKey[3]; a && a.id !== "view"; a = a.parentElement) if (getComputedStyle(a).position === "fixed") return true; return false; })();
+  if (floatKey) chain.length = 0;
+  else if (chain.length) { const r = chain[0][3].getBoundingClientRect(); if (!r.height || r.bottom < 0 || r.top > innerHeight) return null; } // scrolled out of sight: nothing to keep under the finger
+  // A box much taller than the screen says little about what is under the finger (its top can stay while its
+  // inside moves): such boxes come last, after the named things next to the finger. The card the finger is in
+  // comes before them.
+  const big = chain.filter((c, i) => i > 0 && c[3].getBoundingClientRect().height > innerHeight * 1.2);
+  big.forEach(c => chain.splice(chain.indexOf(c), 1));
+  touchNear.forEach((key, i) => { const same = holdAll(key), a = same[0]; if (same.length !== 1 || !shown(a)) return; const r = a.getBoundingClientRect(); if (r.height && r.height <= innerHeight * 0.4 && r.bottom > 0 && r.top < innerHeight) chain.push([key, 0, r.top, a, 1, "", false, i < touchNearUp]); });
+  chain.push(...big);
+  if (!chain.length) return null;
+  const no = renderNo;
+  let pre = null, after = null;
+  const scroller = holdScroller, at = holdAt;
+  const run = again => {
+    if (holdOff === no) return 0; // the app has since scrolled on purpose (to the top, to what the tap opened)
+    if (floatKey && !floatOver && shown(holdAll(floatKey[0])[floatKey[1]])) return 0;
+    // The named things next to the finger, after a redraw that put the page in a new order (a ride changed, the
+    // stops re-sorted): one of them may have moved with its card while the page around it stayed. The move most of
+    // them agree on is the page's; things above the finger are asked first, the nearest wins a tie.
+    if (!again) { const seen = up => chain.filter(c => c[4] && (!up || c[7])).map(c => { const o = holdAll(c[0]); return o.length === 1 && shown(o[0]) ? [c, o[0].getBoundingClientRect().top - c[2]] : null; }).filter(Boolean);
+      let v = seen(true); if (v.length < 2) v = seen(false);
+      let best = null, bn = 1; for (const [c, d] of v) { const k = v.filter(x => Math.abs(x[1] - d) <= 4).length; if (k > bn) { bn = k; best = c; } }
+      if (best) { const i = chain.indexOf(best), j = chain.findIndex(c => c[4]); if (i > j) { chain.splice(i, 1); chain.splice(j, 0, best); } } }
+    for (const [key, n, top, , near, text, box] of chain) {
+      // The thing touched, in a list that was put in a new order: the one that says the same, not the one in the same place.
+      const same = holdAll(key), said = text && same.length > 1 ? same.filter(o => (o.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80) === text) : [], nx = said.length === 1 ? said[0] : same[n]; if (!shown(nx)) continue;
+      // One of a list of alike things (choices, rows) that now says something else is another thing in its place.
+      if (text && touchListy && said.length !== 1 && (nx.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80) !== text) continue;
+      if (near && same.length !== 1) continue;
+      // A box around the thing touched that is one of several alike (a ride row among ride rows) is told apart only
+      // by its place in the line, and the redraw may have changed the line (a ride that became a walk): not used.
+      if (box && same.length !== 1) continue;
+      const p = scroller(nx);
+      // Later in the same frame: only when the page is where this left it, or where it was before the redraw (a
+      // caller that put the old position back); anywhere else, the app scrolled on purpose and that stands.
+      if (again && Math.abs(at(p) - after) > 1 && Math.abs(at(p) - pre) > 1) return 0;
+      let dy = nx.getBoundingClientRect().top - top; if (same.length > 1 && Math.abs(dy) > innerHeight * 2) return 0; // one of several alike, and far away: not the same thing any more
+      if (Math.abs(dy) >= 1) { if (p) p.scrollTop += dy; else window.scrollBy(0, dy); }
+      let left = nx.getBoundingClientRect().top - top;
+      if (Math.abs(left) >= 1) {
+        if (holdRoom.key !== pkey) holdRoom = { key: pkey, pane: "", top: 0, end: 0 };
+        holdRoom.pane = p ? p.dataset.pane || "view" : "";
+        if (left < 0) holdRoom.top += Math.ceil(-left); else holdRoom.end += Math.ceil(left);
+        placeHoldRoom(); if (left > 0) { if (p) p.scrollTop += left; else window.scrollBy(0, left); }
+        left = nx.getBoundingClientRect().top - top;
+      }
+      after = at(p); return left;
+    }
+    return 0;
+  };
+  return { run, before: () => { pre = at(scroller(chain[0][3])); } };
+}
+function placeHoldRoom() {
+  const host = holdRoom.pane && holdRoom.pane !== "view" ? document.querySelector(`#view .pane[data-pane="${CSS.escape(holdRoom.pane)}"]`) : document.getElementById("view"); if (!host) return;
+  for (const [at, h] of [["top", holdRoom.top], ["end", holdRoom.end]]) {
+    let sp = host.querySelector(`:scope > .holdroom[data-at="${at}"]`);
+    if (!h) { if (sp) sp.remove(); continue; }
+    if (!sp) { sp = document.createElement("div"); sp.className = "holdroom"; sp.dataset.at = at; sp.setAttribute("aria-hidden", "true"); sp.style.cssText = "flex:none;pointer-events:none"; }
+    sp.style.height = h + "px";
+    if (at === "top") { if (host.firstElementChild !== sp) host.insertBefore(sp, host.firstElementChild); } else if (host.lastElementChild !== sp) host.appendChild(sp);
+  }
+}
 function redrawStill(keep) { const y = window.scrollY; if (keep) renderKeep(); else render(); if (!renderSpotted && Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y); }
 function render() {
   renderNo++; if (!planKeep) planGen++;
@@ -11994,7 +12237,16 @@ function render() {
   // to two lines 1-2 s after a tick and pushed the ticked card down 12 px).
   if (paneMemo.key !== pkey) spotRef = null; // the card kept in place belongs to one visit of one day (Nov 28: a card ticked on day 4 was "kept" on day 5)
   const spot = view === "sites" && paneMemo.key === pkey ? viewSpot() : null;
+  // Every other screen: what the traveler last touched stays where it was (R-28).
+  // The Trip page is one screen whichever day is open in it.
+  const hkey = view === "trip" ? "trip" : pkey, hold = view !== "sites" && holdOn === hkey ? touchSpot(hkey) : null; if (hold) hold.before(); holdOn = hkey;
+  touchWas = null; // the place at the touch counts for the first redraw after it only
+  if (holdRoom.key !== hkey) holdRoom = { key: "", pane: "", top: 0, end: 0 };
+  // A note about one day's picks belongs to that day's screen: it is gone on any other.
+  if (movedNote && movedAt && movedAt !== pkey) movedNote = ""; movedAt = movedNote ? pkey : "";
+  if (view !== "trip") tripNote = false;
   renderView();
+  if (holdRoom.key === hkey) placeHoldRoom();
   if (sideMin) { const sd = document.querySelector("#view .sitesside"); if (sd) sd.style.minHeight = sideMin + "px";
     // Side panel above the list (upright tablet): it doesn't grow either, so a note appearing there ("moved here", a
     // suggestion) can't push the list down (Nov 28, live answers: 58 px). The panel scrolls to show the note instead.
@@ -12022,8 +12274,9 @@ function render() {
   centerChip(); shownFp = viewFp(); pinChip();
   // After the pinned strip has its spacer back, and once more just before the screen is drawn: pieces filled in right
   // after the redraw (answers already at hand, delivered a moment later) can still change what is above the card.
-  renderSpotted = !!spot;
+  renderSpotted = !!spot || !!hold;
   if (spot) { spot(); requestAnimationFrame(spot); }
+  if (hold) { hold.run(); requestAnimationFrame(() => hold.run(true)); }
   seedSoon();
 }
 // Speed: a new trip's days get their starting picks in the background, one day at a time while the app is idle,
@@ -12078,6 +12331,7 @@ function renderView() {
     `<button class="daychip" data-day="${i}" aria-pressed="${i === trip.active}"><b>${esc(fmtDate(x.date) || "Day " + (i + 1))}</b> · ${esc(x.title && x.title.trim() ? x.title.trim() : placeLabel(x) || "New day")}${heartDot(x)}</button>`).join("");
     if (box._html !== html || box.children.length !== trip.days.length) { box.innerHTML = html; box._html = html; chipCenter = true; } }
   document.querySelectorAll(".tab").forEach(t => t.setAttribute("aria-selected", t.dataset.view === (view === "sites" ? "plan" : view) ? "true" : "false"));
+  tripTabMark(); // R-41: the Trip button blinks while the trip still needs details from the traveler
   const d = day();
   document.getElementById("tripName").textContent = trip.name || tripName(trip);
   const tripScreens = view === "trips" || view === "wizard";
@@ -12941,7 +13195,7 @@ function renderTrip(d) {
   const points = pointList(city, listKey);
   const pointWord = t === "port" || t === "embark" ? "Cruise terminal" : t === "arrival" ? "Arriving at" : "Leaving from";
   return `
-  ${trip.sample && !trip.bannerSeen ? `<div class="banner"><span>${trip.example ? "This is an example trip, to show how Kairoute works: Athens, the 11-night Sun Princess cruise from Piraeus on July 4, 2027, then Barcelona and Madrid. Its flight, hotel and train times are examples. Tap a day to change it, or plan your own trip from Home." : `This is your Sun Princess trip: Athens, the 11-night cruise from Piraeus on July 4, 2027, then Barcelona and Madrid. Ports and times come from your booking; all-aboard is set 30 minutes before sailing. Flight, hotel and train times are my guesses, so tap a day to change them.`}</span><button class="btn ghost small" data-act="gotit" style="white-space:nowrap">Got it</button></div>` : ""}
+  ${!trip.bannerSeen && (trip.sample || tripNote) && (tripNote = true) ? `<div class="banner"><span>${trip.example ? "This is an example trip, to show how Kairoute works: Athens, the 11-night Sun Princess cruise from Piraeus on July 4, 2027, then Barcelona and Madrid. Its flight, hotel and train times are examples. Tap a day to change it, or plan your own trip from Home." : `This is your Sun Princess trip: Athens, the 11-night cruise from Piraeus on July 4, 2027, then Barcelona and Madrid. Ports and times come from your booking; all-aboard is set 30 minutes before sailing. Flight, hotel and train times are my guesses, so tap a day to change them.`}</span><button class="btn ghost small" data-act="gotit" style="white-space:nowrap">Got it</button></div>` : ""}
   ${stopsBanner()}
   ${tripNeedsHTML()}
   ${aiReady() || trip.sample || !tripNeeds().length ? shipTimesBanner() : ""}
@@ -13131,7 +13385,17 @@ function siteCard(s, d, plan, nr) {
   // A sight inside a bigger one that is picked while the bigger one is not is planned as a stop of its own under its own
   // name (round 7b: "Palace of Westminster" ticked while the plan had Big Ben; "Champ de Mars" and the Eiffel Tower), so it
   // shows its own tick too; the bigger one's tick is its own visit only.
-  const townKids = kids.filter(k => (k.town != null && String(k.town) === String(s.id)) || (sel.includes(k.id) && !sel.includes(s.id))), inclKids = kids.filter(k => !townKids.includes(k));
+  let townKids = kids.filter(k => (k.town != null && String(k.town) === String(s.id)) || (sel.includes(k.id) && !sel.includes(s.id))), inclKids = kids.filter(k => !townKids.includes(k));
+  // A card's own sights (a town's chips, the "Included" line) are the ones it showed when the page opened, for the whole
+  // visit: a town's sights arriving late, or a nesting answer changing, never adds or takes away a row of chips under the
+  // traveler's finger (R-28, Nov 28 live: Delphi's chips went from 3 rows to 5 and back after ticks above it, 80 px).
+  // Picks the traveler makes stay shown; the next visit shows the full list.
+  { const fz = pickFrozen && pickFrozen.key === frozenKey(d, city) ? (pickFrozen.chips = pickFrozen.chips || new Map()) : null;
+    if (fz) { const was = fz.get(s.id);
+      if (!was) fz.set(s.id, { town: townKids.slice(), incl: inclKids.slice() });
+      else { const cur = id => kids.find(k => k.id === id) || allSites(city).find(k => k.id === id);
+        const town = was.town.map(k => cur(k.id) || k).concat(townKids.filter(k => sel.includes(k.id) && !was.town.some(o => o.id === k.id)));
+        townKids = town; inclKids = was.incl.filter(k => !town.some(t => t.id === k.id)).map(k => cur(k.id) || k); } } }
   const tickOn = sel.includes(s.id);
   // How far from where the day starts (the list's order), so the line never changes as you tick.
   const st = nr && nr.st, near = st && KEngine.fin(s.lat) && KEngine.fin(s.lng) ? hav(st, s) : null, nearTo = st;
@@ -13434,13 +13698,15 @@ function renderSites(d) {
   const avail = plan && !plan.error ? dur(plan.endBy - plan.start) : "";
   const nDays = trip.days.filter(o => cityFor(o) === city).length;
   setTimeout(() => { const h = document.querySelector("header.top"); document.documentElement.style.setProperty("--toph", (h && getComputedStyle(h).position === "sticky" ? h.offsetHeight : 0) + "px"); }); // the time-left bar pins under the header
+  // R-28: what a tap in "Let your guide plan it" says ("These are already the fresh picks...", "... moved here") comes in
+  // under its buttons, never above the button tapped (Nov 28 press check: 93 px under the finger on a phone).
   return `${pageHead(d, plan, [], mainBtnHTML("toplan", "‹ Back to my day plan", "‹ Day plan"), "Choose sights")}<div class="sitesgrid"><div class="sitesside pane" data-pane="side">
   <div class="filters seg" role="group" aria-label="Filter">
     ${[["all", "All"], ["must", "Must-sees"], ["touristy", "Famous"], ["local", "Local favorites"]].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${f === k}">${l}</button>`).join("")}
   </div>
   ${timeMeter(plan, d)}${plan && !plan.error ? laterEndBanner(d, plan) + elsewhereNote(plan) : ""}
   <div class="card suggest"><div><h3>Let your guide plan it</h3><p class="lede small">The best stops for ${nDays > 1 ? `all ${nDays} days` : "today"} in ${esc(city.city)}, fitted to your hours, pace and interests. Nothing repeats.</p>${picksDaysHint(city)}</div>
-    ${suggestNow(d) ? `<p class="banner" id="suggestNote" role="status">${esc(suggestNow(d))}</p>` : ""}${movedNote ? `<p class="banner ok" id="movedNote" role="status">${esc(movedNote)}</p>` : ""}<div class="actions"><button class="btn small" data-act="suggesttour">Suggest my tour</button><button class="btn ghost small" data-act="freshpicks">Fresh sights for this day only</button></div></div>
+    <div class="actions"><button class="btn small" data-act="suggesttour">Suggest my tour</button><button class="btn ghost small" data-act="freshpicks">Fresh sights for this day only</button></div>${suggestNow(d) ? `<p class="banner" id="suggestNote" role="status">${esc(suggestNow(d))}</p>` : ""}${movedNote ? `<p class="banner ok" id="movedNote" role="status">${esc(movedNote)}</p>` : ""}</div>
   ${city.ai ? `<p class="ai-note">This guide was written by an earlier AI guide. Every place is on the map, but its descriptions are not confirmed, and the hours, tickets and prices it gave are left out because no source backs them. Check before you go.</p>` : city.builtin ? `<p class="ai-note">Kairoute guide. Hours and prices are typical: check before you go.</p>` : ""}${city.sites.some(x => x.srcOnly) ? `<p class="ai-note">More sights come from checked sources (Wikidata, Wikipedia, heritage registers); their short descriptions are from Wikivoyage (CC BY-SA). Each one's full story is written when you add it to a day.</p>` : ""}
   </div><div class="sitesmain pane" data-pane="sites">
   ${bumpedNote(d)}${pickbar}
@@ -14686,7 +14952,9 @@ document.addEventListener("click", e => {
     }, 40);
     return;
   }
-  if (act === "freshpicks") { const d = day(), city = cityFor(d); if (city) { const a = siteAnchor(d, city); d.selected = []; d.selected = defaultSelection(city, trip.style, d); if (a && !d.selected.includes(a.id)) d.selected.unshift(a.id); fitTrim(d, a ? [a.id] : []); save(); render(); } return; }
+  if (act === "freshpicks") { const d = day(), city = cityFor(d); if (city) { const a = siteAnchor(d, city), was = [...(d.selected || [])].sort().join("|"); d.selected = []; d.selected = defaultSelection(city, trip.style, d); if (a && !d.selected.includes(a.id)) d.selected.unshift(a.id); fitTrim(d, a ? [a.id] : []); movedNote = ""; save(); render();
+      // Said after the redraw, which takes off again what does not fit: the same picks as before means nothing changed on screen.
+      if ([...(d.selected || [])].sort().join("|") === was) { movedNote = "These are already the fresh picks for this day; nothing changed."; render(); } } return; }
   if (act === "clearanchor") { day().anchor = null; save(); render(); jumpToAnchor(); return; }
   if (act === "addplace") { const v = (document.getElementById("addPlace") || {}).value || ""; if (v.trim()) addPlaces(day(), v.trim()); return; }
   if (act === "moretrips") { addPlaces(day(), ""); return; }
@@ -15554,11 +15822,16 @@ function dmTravelWhy(d) {
   if (d.type === "sea") return `${dmWhen(d)} is a day at sea`;
   return null;
 }
+const dmTourOn = d => !!(trip.tour && trip.tour.dayId === d.id && !trip.tour.left && (!d.date || d.date === todayISO(d)));
+// A look-ahead tour of a day that moves or goes away is closed (Undo opens it again).
+const dmCloseLook = ids => { const t = trip.tour && ids.includes(trip.tour.dayId) ? trip.tour : null; if (t) trip.tour = null; return t; };
 function dmWhyNot(d) {
   if (!d) return "That day is no longer in the trip";
   const tw = dmTravelWhy(d); if (tw) return tw;
   if (d.date && d.date < todayISO(d)) return `${dmWhen(d)} is already over`;
-  if (trip.tour && trip.tour.dayId === d.id && !trip.tour.left) return `your tour of ${dmWhen(d)} has started`;
+  // A tour has started only on the day itself: a tour opened on a later date is a look ahead (Richard, Nov 28: Swap on
+  // his Jul 2 2027 Athens day said "your tour has started" because he had opened its tour to look). R-39.
+  if (dmTourOn(d)) return `your tour of ${dmWhen(d)} has started`;
   return null;
 }
 function swapWhyNot(a, b) {
@@ -15574,6 +15847,7 @@ function dmForget() { bonusMemo = new Map(); mealMemo = new Map(); keptMemo = ne
 function swapDays(a, b) {
   const why = swapWhyNot(a, b); if (why) return why;
   const snap = { a: dmPlanOf(a), b: dmPlanOf(b), ra: a.ready ? JSON.parse(JSON.stringify(a.ready)) : null, rb: b.ready ? JSON.parse(JSON.stringify(b.ready)) : null };
+  snap.tour = dmCloseLook([a.id, b.id]);
   dmSetPlan(a, snap.b); dmSetPlan(b, snap.a);
   // The plan moved is the traveler's choice for that date: it is kept as their own list (an app-chosen list would
   // otherwise be chosen again for the date and come back as it was).
@@ -15612,7 +15886,7 @@ function removeDay(d) {
   const snap = JSON.parse(JSON.stringify(d)), picks = dmPicks(d).slice(), names = {};
   picks.forEach(id => { names[id] = dmName(d, id) || id; });
   trip.days.splice(i, 1);
-  if (trip.tour && trip.tour.dayId === d.id) trip.tour = null;
+  const look = dmCloseLook([d.id]);
   if (trip.active >= trip.days.length || trip.active > i) trip.active = Math.max(0, Math.min(trip.days.length - 1, trip.active > i ? trip.active - 1 : trip.active));
   dmForget();
   // Picks go to another sightseeing day in the same place, only where they fit and never onto a hearted day. A pick
@@ -15626,16 +15900,16 @@ function removeDay(d) {
   const text = [`Removed ${dmWhen(d)} (${mainPlace(d) || "New day"}). The other days keep their dates${trip.days.length ? `: the trip now ends ${dmWhen(trip.days.map(x => x).sort((x, y) => String(x.date).localeCompare(String(y.date)))[trip.days.length - 1])}` : ""}.`];
   Object.entries(moved).forEach(([oid, ids]) => { const o = trip.days.find(x => x.id === oid); if (o) text.push(`Moved to ${dmWhen(o)}: ${ids.map(id => names[id]).join(", ")}.`); });
   if (back.length) text.push(`Back in the sights list: ${back.map(id => names[id]).join(", ")}.`);
-  dmNote = { text: text.join(" "), undo: { kind: "remove", day: snap, idx: i, moved, wasOwn } };
+  dmNote = { text: text.join(" "), undo: { kind: "remove", day: snap, idx: i, moved, wasOwn, tour: look } };
   return null;
 }
 function dmUndo() {
   const u = dmNote && dmNote.undo; dmNote = null; if (!u) return;
   if (u.kind === "swap") { const a = trip.days.find(x => x.id === u.a), b = trip.days.find(x => x.id === u.b);
-    if (a && b && u.snap) { dmSetPlan(a, u.snap.a); dmSetPlan(b, u.snap.b); if (u.snap.ra) a.ready = u.snap.ra; if (u.snap.rb) b.ready = u.snap.rb; dmForget(); edited(); save(); dmNote = { text: `Undone: ${dmWhen(a)} and ${dmWhen(b)} have their own plans back.` }; } return; }
+    if (a && b && u.snap) { dmSetPlan(a, u.snap.a); dmSetPlan(b, u.snap.b); if (u.snap.ra) a.ready = u.snap.ra; if (u.snap.rb) b.ready = u.snap.rb; if (u.snap.tour && !trip.tour) trip.tour = u.snap.tour; dmForget(); edited(); save(); dmNote = { text: `Undone: ${dmWhen(a)} and ${dmWhen(b)} have their own plans back.` }; } return; }
   if (u.kind === "remove" && !trip.days.some(x => x.id === u.day.id)) {
     Object.entries(u.moved || {}).forEach(([oid, ids]) => { const o = trip.days.find(x => x.id === oid); if (o && Array.isArray(o.selected)) { o.selected = o.selected.filter(id => !ids.includes(id)); if (Array.isArray(o.mine)) o.mine = o.mine.filter(id => !ids.includes(id)); if (u.wasOwn && u.wasOwn[oid] === false) delete o.ownList; } });
-    const at = Math.min(u.idx, trip.days.length); trip.days.splice(at, 0, u.day); trip.active = at; dmForget(); edited(); save();
+    const at = Math.min(u.idx, trip.days.length); trip.days.splice(at, 0, u.day); trip.active = at; if (u.tour && !trip.tour) trip.tour = u.tour; dmForget(); edited(); save();
     dmNote = { text: `Undone: ${dmWhen(u.day)} is back with its plan.` };
   }
 }
@@ -16556,7 +16830,10 @@ function gtSheet() {
 }
 function gtType(q) { const d = gtDay(); if (!d || !gt) return; const city = cityFor(d); gt.q = q; gt.asked = false; gt.map = []; gt.mapMsg = ""; gt.list = city ? gtLocal(d, city, q) : []; gtSheet(); }
 async function gtAskMap() {
-  const d = gtDay(), city = d && cityFor(d); if (!gt || !city || !gt.q.trim()) return; const q = gt.q.trim();
+  const d = gtDay(), city = d && cityFor(d); if (!gt || !city) return;
+  // Search with nothing typed says what to type and puts the cursor in the box: a button never does nothing.
+  if (!gt.q.trim()) { gt.mapMsg = "Type where you want to go first: a sight, a station, a restaurant or an address."; gtSheet(); const box = document.getElementById("gtQ"); if (box) box.focus(); return; }
+  const q = gt.q.trim();
   gt.busy = true; gt.asked = true; gtSheet();
   const r = await gtMapSearch(d, city, q); if (!gt || gt.q.trim() !== q) return;
   gt.busy = false; const seen = gt.list || [];
@@ -16597,7 +16874,8 @@ if (typeof document !== "undefined") {
   document.addEventListener("keydown", e => { if (e.key === "Escape" && gt) { gt = null; gtSheet(); } });
   document.head.insertAdjacentHTML("beforeend", `<style id="gt-css">
 #gtSheet { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.45); display: flex; align-items: flex-end; justify-content: center; }
-#gtSheet .sheet { background: var(--card); color: var(--ink); width: min(640px, 100%); max-height: 88vh; overflow: auto; padding: 18px; border-radius: 10px 10px 0 0; display: grid; gap: 10px; }
+/* One height whatever the list holds, so the box being typed in never moves as the list under it grows or empties (R-28). */
+#gtSheet .sheet { background: var(--card); color: var(--ink); width: min(640px, 100%); height: 88vh; max-height: 88vh; overflow: auto; padding: 18px; border-radius: 10px 10px 0 0; display: grid; gap: 10px; align-content: start; }
 #gtSheet .gttop { justify-content: space-between; align-items: center; margin: 0; }
 #gtSheet .gtask { display: flex; gap: 8px; } #gtSheet .gtask input { flex: 1; min-width: 0; min-height: 44px; font-size: 1rem; }
 #gtSheet .gtres { width: 100%; }
@@ -20139,7 +20417,10 @@ function readyBanner(d) {
   const c = readyChange(d); if (!c) return "";
   const bits = [c.added.length ? `added ${c.added.map(esc).join(", ")}` : "", c.gone.length ? `took off ${c.gone.map(esc).join(", ")}` : ""].filter(Boolean).join(" and ");
   // Each sight taken off with the one reason known (it closed that day, or the numbers of the time), never an either/or.
-  const whys = c.gone.map(n => { const b = (d.bumped || []).find(x => x.name === n), w = b ? bumpWhy(d, b) : ""; return w ? `${esc(n)} ${esc(w)}` : ""; }).filter(Boolean);
+  // (Beta 2: the planner's own reason for each stop it gave up, R-43; never a guess.)
+  const pl = (() => { try { return buildPlan(d); } catch (e) { return null; } })(), dw = pl && !pl.error ? pl.dropWhy || {} : {};
+  const dropWhyOf = n => { const p = ((pl && pl.dropped) || []).find(x => x && x.name === n); return p && dw[p.id] ? String(dw[p.id]) : ""; };
+  const whys = c.gone.map(n => { const b = (d.bumped || []).find(x => x.name === n), w = b ? bumpWhy(d, b) : dropWhyOf(n); return w ? `${esc(n)} ${esc(w)}` : ""; }).filter(Boolean);
   const txt = c.why ? `Your locked day changed because ${esc(c.why)}${bits ? `: Kairoute ${bits}` : ", so Kairoute re-planned it"}.` : `You marked this day ready, then Kairoute ${bits || "changed it"}.${whys.length ? " " + whys.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(". ") + "." : ""}`;
   return `<div class="banner warn readychg" role="status"><span>${txt} Check the plan and tap the heart to lock it again.</span><button class="btn small" data-act="dayready">${heartSVG(true)} Lock again</button></div>`;
 }
@@ -20193,6 +20474,23 @@ if (typeof document !== "undefined") document.addEventListener("keydown", e => {
 if (typeof window !== "undefined") window.__kairouteReady = { state: i => readyState(trip.days[i]), mark: i => { readyMark(trip.days[i]); save(); readyCheckAll(); }, clear: i => { delete trip.days[i].ready; save(); }, count: readyCount, change: i => readyChange(trip.days[i]), days: () => readyDays().map(d => trip.days.indexOf(d)),
   // For the checks: the day's plan in short (stops and meals, in order), and new outside data the planner would use.
   shape: i => { const pl = buildPlan(trip.days[i]); return pl && !pl.error ? pl.items.filter(x => x.type === "stop" || x.type === "meal").map(x => (x.type === "meal" ? x.meal.label + ": " : "") + x.place.name).join(" > ") : "no plan"; },
+  // R-43 checks: the day's plan in full (every stop and meal with its time and length, and the notes), as the planner gives it.
+  full: i => { const d = trip.days[i]; if (!d || noShore(d) || !cityFor(d)) return ""; let pl; try { pl = buildPlan(d); } catch (e) { return "error " + e.message; } if (!pl || pl.error) return "no plan: " + ((pl && pl.error) || "");
+    return pl.items.filter(x => x.type === "stop" || x.type === "meal" || x.type === "evening").map(x => fmt(x.time) + " " + (x.type === "stop" ? "" : (x.meal && x.meal.label || x.type) + ": ") + (x.place && x.place.name) + " " + (x.type === "stop" ? x.place.minutes : x.meal ? x.meal.len : "") + "m").join(" > ") + " || " + ((pl.engine2 && pl.engine2.explain) || []).join(" / "); },
+  // R-43 checks (tools/ui/heart-check.cjs): new guide data on the locked days' places, a heart as an older build saved it,
+  // the traveler's change of a day's start, and every day's plan with one day's heart off for a moment.
+  drift: ix => { const done = new Set(); ix.forEach((i, k) => { const d = trip.days[i], c = cityFor(d); if (!c) return; const pl = buildPlan(d); if (!pl || pl.error || !pl.stops.length) return;
+      const f = pl.stops[0].place; c.sites.unshift(Object.assign({}, f, { id: "heart-test-mustsee-" + k, name: "Heart Test Must-See " + (k + 1), mustSee: true, minutes: 20, quick: false, lat: +f.lat + 0.0005, lng: +f.lng + 0.0005, oh: null, hours: null, closed: null, alias: [] }));
+      const r0 = (c.restaurants || []).find(r => r && !r.generic && KEngine.fin(r.lat)); if (r0) pl.stops.forEach((s, n) => c.restaurants.unshift(Object.assign({}, r0, { name: "Heart Test Taverna " + (k + 1) + "-" + (n + 1), lat: +s.place.lat + 0.0002, lng: +s.place.lng + 0.0002 })));
+      if (!done.has(c)) { done.add(c); (c.restaurants || []).forEach(r => { r.top = !r.top; r.recommended = !r.recommended; }); } });
+    dataGen++; planGen++; render(); },
+  oldHeart: i => { const d = trip.days[i], pl = buildPlan(d); if (!pl || pl.error) return null; const ids = pl.stops.map(s => s.place.id); if (ids.length < 2) return null;
+    d.ready = { at: Date.now(), sel: selKey(d), sig: readySig(pl), names: readyStops(pl).map(p => p.name), bonus: [], lock: { t: null, seq: ids, late: 0, quick: false, eve: "" } }; save();
+    const c = cityFor(d), f = pl.stops[0].place; c.sites.unshift(Object.assign({}, f, { id: "heart-test-old", name: "Heart Test Old Must-See", mustSee: true, minutes: 20, quick: false, lat: +f.lat - 0.0005, lng: +f.lng - 0.0005, oh: null, hours: null, closed: null, alias: [] }));
+    dataGen++; planGen++; render(); return ids.map(String); },
+  ids: i => { const pl = buildPlan(trip.days[i]); return pl && !pl.error ? pl.stops.map(s => String(s.place.id)) : []; },
+  setStart: (i, t) => { trip.days[i].startTime = t; save(); dataGen++; render(); },
+  without: i => { const d = trip.days[i], keep = d.ready; delete d.ready; dataGen++; const s = readyDays().map(x => window.__kairouteReady.shape(trip.days.indexOf(x))).join(" | "); d.ready = keep; dataGen++; render(); return s; },
   plan: i => { const pl = buildPlan(trip.days[i]); return pl && !pl.error ? { over: !!pl.over, locked: !!pl.locked, why: pl.lockBroken || "", lock: trip.days[i].ready && trip.days[i].ready.lock ? trip.days[i].ready.lock.t : null } : null; },
   newData: i => { const d = trip.days[i], c = cityFor(d), pl = buildPlan(d), first = pl.stops[0].place;
     c.sites.push(Object.assign({}, first, { id: "lock-test-mustsee", name: "Lock Test Must-See", mustSee: true, minutes: 15, quick: false, oh: null, hours: null, closed: null, bonus: false, lat: +first.lat + 0.0006, lng: +first.lng + 0.0006 }));
@@ -20218,6 +20516,24 @@ function lockTimes(d, city, w) {
     set: [!!d.rain, !!d.alongWay, d.fillTime !== false, trip.style || "mix", (trip.prefs && trip.prefs.pace) || "moderate"].join("|"),
     endBy: d.type === "arrival" ? null : Math.round(w.endBy) }; // an arrival day's end depends on the ride in, which isn't a time the traveler set
 }
+// ---------- R-43 (Nov 28, Richard's Jun 30: "I went to lock it and it took a site off") ----------
+// The Beta 2 planner plans the whole trip at once. A heart tap must change no plan, this day's or any other's: the
+// heart keeps the plan exactly as shown (plan.lock: its stops in order, the sights folded into them, a visit the fit
+// shortened, and where each meal is eaten), and the planner is sent that, only while it still holds: not when the
+// traveler changed the day's sights (theirs to lock again) or a time the day depends on (the screen then says which).
+// lockTimes' endBy is left out: in Beta 2 it comes from ride answers, not from a time the traveler set.
+function lockTimesNow(d, city) { const t = lockTimes(d, city, { endBy: 0 }); t.endBy = null; return t; }
+function lockForEngine(d, city) {
+  const R = d && d.ready, L = R && R.lock; if (!L || !city) return null;
+  if (R.sel != null && R.sel !== selKey(d)) return null;
+  if (L.t && lockTimeWhy(L.t, lockTimesNow(d, city), d)) return null;
+  // A heart from before Nov 28 kept only the stops' ids (seq): held as those stops, its places to eat not held.
+  const picks = Array.isArray(L.picks) ? L.picks : Array.isArray(L.seq) ? L.seq.filter(x => x != null && typeof x !== "object") : [];
+  if (!picks.length) return null;
+  return { picks: picks.slice(), order: (Array.isArray(L.order) ? L.order : picks).slice(), mins: L.mins || null, meals: L.meals || null };
+}
+// Why a locked day can't be held (a time it depends on changed), in plain words; "" while it holds.
+function lockWhyNow(d, city) { const R = d && d.ready, L = R && R.lock; if (!L || !L.t || !city || (R.sel != null && R.sel !== selKey(d))) return ""; return lockTimeWhy(L.t, lockTimesNow(d, city), d) || ""; }
 // The day's plan as it can be stored: stops by id with their minutes and what they are, meals with their place.
 function lockSeqOut(seq) {
   return seq.map(x => {
@@ -21343,7 +21659,10 @@ function srcWholeOf(s, src, all, depth) {
     const W = stops.find(y => y.wd === id); if (!W || W.lat == null || hav(W, s) > 1 || !srcKnown(W) || srcNotPlace(W)) continue;
     // A tower beside a church or palace (St Mark's Campanile, Big Ben) is climbed or seen on its own.
     if (!srcHas2(W, SRC_WHOLE_ANY) && !(srcHas2(W, SRC_WHOLE_LESSER) && (x.sl || 0) < (W.sl || 0) && !srcHas2(x, /^(tower|observation-deck|skyscraper)$/))) continue;
-    const on = all.find(o => o !== s && (o.wd === id || sameSight(o, W))); if (on) return on;
+    // The whole on the list under the guide's own name ("Acropolis of Athens" is the guide's "Acropolis and Parthenon":
+    // the city's own name tells nothing apart; R-16, Nov 28, Richard's Athens screenshot).
+    const Wb = srcBare(W, String((src && src.area) || "").split(",")[0].replace(/\s*\(.*\)/, "").trim());
+    const on = all.find(o => o !== s && (o.wd === id || sameSight(o, W) || (Wb !== W && sameSight(Wb, o) && KEngine.fin(o.lat) && hav(o, W) <= 1))); if (on) return on;
     // Its whole is itself seen inside a bigger visit (a fresco in a chapel that is seen in a museum): that visit.
     if (!(depth > 1)) { const up = srcWholeOf(Object.assign({}, W, { lat: W.lat, lng: W.lng }), src, all.filter(o => o !== s), (depth || 0) + 1); if (up) return up; }
   }
@@ -21366,6 +21685,70 @@ function srcWholeOf(s, src, all, depth) {
   return null;
 }
 if (typeof window !== "undefined") window.__kairouteWholeOf = (s, src, all) => srcWholeOf(s, src, all);
+// INSIDE A BIGGER VISIT, WHATEVER WAY A SIGHT GOT ON THE LIST (rule R-16, Nov 28 2026, Richard's Athens screenshot: the
+// Erechtheion offered in Choose sights as its own sight, "Right next to: Acropolis and Parthenon (its own stop)", and the
+// Theatre of Dionysus too). The fold above only ever looked at sights added from the sources: the Erechtheion had been
+// written in by an earlier AI guide as a "famous place it left out", and the Theatre of Dionysus is a sight of the written
+// guide, so neither was checked. Now every sight of a city (written guide, AI guide, famous places written in, sources,
+// travel-guide listings, a saved guide from before) is checked the same way, at the one place every list ends
+// (dedupeSites), and one inside a bigger visit's grounds is seen in that visit, never offered or planned on its own.
+// "Inside" is known from real evidence only, never from a list of places:
+//   1. the encyclopedia's own "part of" (srcWholeOf, when the sources have come), or
+//   2. the bigger visit's own words name it as one of its things (a sentence of its description, look-for list or story
+//      chapters that does not put it beside, below or outside: "To the left stands the Erechtheion"; on its slopes is in), or
+//   3. its own words say it stands on, in or within the bigger place ("an ancient temple on the Acropolis", "on the south
+//      slope of the Acropolis"), or
+//   4. the bigger place's story walk stops at it (onWalk).
+// The bigger visit is a ticketed ground (an ancient site, castle, fort, fortress, citadel, forum, monastery), never a
+// museum, a square, a park, a district, a walk or a town's walls (the old town inside Dubrovnik's or Kotor's walls is not
+// part of the walls' visit) (what faces a square is its own stop: rule 2 of the engine's groups), within its
+// grounds' reach, and the bigger of the two. A part standing apart inside the grounds (more than SRC_PART_APART away:
+// the theatre down the slope) adds its own time to the visit, once.
+const SRC_PART_APART = 0.12;
+const SRC_NOT_WHOLE = /\bwalls?\b|ramparts|fortifications|museum|museo|gallery|galleria|square|plaza|piazza|platz|park|garden|old town|quarter|district|street|promenade|walk|market|harbou?r|beach|village|neighbou?rhood/i;
+const SRC_NOT_PART = /museum|museo|gallery|galleria|square|plaza|piazza|platz|park|garden|old town|quarter|district|street|promenade|walk|market|harbou?r|beach|village|town|neighbou?rhood|restaurant|caf[eé]|viewpoint/i;
+const SRC_PART_BESIDE = /\b(below|beneath|under|underneath|beyond|outside|next to|near|nearby|opposite|across|beside|behind|facing|close to|walk(?:ing)? (?:to|from)|down the hill|at the foot|foot of|views? (?:of|over|to|across)|overlook(?:s|ing)?|in the distance|elsewhere|another|other side)\b/i;
+const SRC_PART_SLOPE = /\b(on|onto|up) (?:its|the) (?:\w+ )?slopes?\b|\bslopes? of\b/i;
+const srcPartKey = t => " " + keyOf(String(t || "")).replace(/\btheater\b/g, "theatre").replace(/\bcenter\b/g, "centre") + " ";
+const srcPartNames = s => [...new Set([s.name, s.srcName, s.local].concat([...String(s.name || "").matchAll(/\(([^)]+)\)/g)].map(m => m[1]))
+  .map(n => String(n || "").replace(/\([^)]*\)/g, " ").trim()).filter(n => { const k = keyOf(n); return k.length >= 6 && (/ /.test(k) || k.length >= 7) && !nonLatin(n); }))];
+const srcGroundsWhole = o => !!o && !o.far && KEngine.fin(o.lat) && (SRC_GROUNDS.test((o.category || "") + " " + o.name) || /\b(fort|forts|ruins|alc[aá]zar)\b/i.test((o.category || "") + " " + o.name)) && !SRC_NOT_WHOLE.test((o.category || "") + " " + o.name);
+const srcPartOk = s => !!s && !s.far && KEngine.fin(s.lat) && !SRC_NOT_PART.test((s.category || "") + " " + (s.srcName || s.name));
+// The whole is the bigger of the two: its visit at least as long. How well known each is does not decide it (a famous
+// temple inside a ticketed ground is still seen in that ground's visit, and a guide's own sight often has no fame yet).
+const srcBigger = (o, s) => (o.minutes || 0) >= (s.minutes || 0);
+function srcNamesPart(o, s) {
+  const text = [o.guide, o.summary, o.intro, o.wrap].concat(o.lookFor || [], (o.parts || []).map(p => p && (p.name || p)), (o.merged || []).map(m => m && m.name))
+    .filter(t => typeof t === "string" && t.trim()).join(". ");
+  if (!text) return false;
+  const sents = text.split(/(?<=[.!?;])\s+|\n+/), keys = srcPartNames(s).map(srcPartKey);
+  return sents.some(t => { const k = srcPartKey(t); return keys.some(n => k.includes(n)) && (!SRC_PART_BESIDE.test(t) || SRC_PART_SLOPE.test(t)); });
+}
+function srcSaysOn(s, o) {
+  const text = [s.summary, s.guide].filter(t => typeof t === "string").join(" ");
+  if (!text) return false;
+  const k = srcPartKey(text);
+  return [o.name, o.srcName].concat(String(o.name || "").split(/\s+(?:and|&)\s+/)).map(n => keyOf(String(n || "").replace(/\([^)]*\)/g, " "))).filter(n => n.length >= 6)
+    .some(n => new RegExp(" (?:on|in|inside|within|atop|part of|slopes? of) (?:the )?" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " ").test(k));
+}
+function srcInsideOf(s, c, src, gone) {
+  if (!s || s.far || !KEngine.fin(s.lat)) return null;
+  const all = (c.sites || []).filter(o => o !== s && !(gone && gone.has(o)) && !o.far);
+  if (src && s.wd && Array.isArray(src.stops)) { const W = srcWholeOf(s, src, all); if (W && W !== s && !W.far) return W; }
+  if (!srcPartOk(s)) return null;
+  const near = all.filter(o => srcGroundsWhole(o) && hav(o, s) <= Math.max(srcReach(o), 0.45) && srcBigger(o, s)).sort((a, b) => hav(a, s) - hav(b, s));
+  for (const o of near) if (srcNamesPart(o, s) || srcSaysOn(s, o) || (s.onWalk || []).map(String).includes(String(o.id))) return o;
+  return null;
+}
+// A part that stands apart inside the grounds adds its own time to the visit, once (and gives it back if unfolded).
+function srcPartTime(big, small, back) {
+  if (!big || !small || small.quick || !KEngine.fin(big.lat) || !KEngine.fin(small.lat)) return;
+  const add = big.partAdd || (big.partAdd = {}), k = String(small.id || small.name);
+  if (back) { if (add[k]) { big.minutes = Math.max(10, (big.minutes || 0) - add[k]); delete add[k]; } return; }
+  if (add[k] || hav(big, small) <= SRC_PART_APART) return;
+  add[k] = Math.max(10, Math.min(60, +small.minutes || 30)); big.minutes = (big.minutes || 0) + add[k];
+}
+if (typeof window !== "undefined") window.__kairouteInsideOf = (s, c, src) => { const w = srcInsideOf(s, c, src || null, null); return w ? w.name : null; };
 const srcHas = (all, x, area, src) => { const b = srcBare(x, area || "");
   return all.some(s => sameSight(x, s) || placeRel(x, s) || placeRel(s, x) || (b !== x && (sameSight(b, s) || placeRel(b, s) || placeRel(s, b))) || srcPartOf(x, s, src)); };
 // The full stories written for source sights, kept on this device (built-in guides aren't saved with the trip).
@@ -22722,6 +23105,16 @@ function tripNeeds() {
   });
   return out;
 }
+// R-41 (Richard, Nov 28: "the trip button should blink when information is needed"): while the "Still needed" list
+// has anything in it, the Trip button blinks (a steady dot where the device asks for less motion) and says how many
+// details are missing to a screen reader. It stops the moment the last one is in. Same list as the Trip page, so the
+// button and the page never disagree.
+function tripTabMark() {
+  const t = document.getElementById("tab-trip"); if (!t) return;
+  let n = 0; try { n = trip && !trip.sample ? tripNeeds().length : 0; } catch (e) { n = 0; }
+  t.classList.toggle("needs", n > 0); t.dataset.needs = String(n);
+  if (n) t.setAttribute("aria-label", `Trip, ${n} detail${n === 1 ? "" : "s"} still needed`); else t.removeAttribute("aria-label");
+}
 function tripNeedsHTML() {
   if (!trip || trip.sample) return ""; const n = tripNeeds(); if (!n.length) return "";
   const first = trip.days.map(d => d.date).filter(Boolean).sort()[0], today = typeof todayISO === "function" ? todayISO() : "";
@@ -23510,7 +23903,7 @@ function engineBucket(withOld) {
       // The traveler's say on each meal (Change lunch: the place, a time, skip). The engine reads it with the booked tables
       // as ONE meal input (E.mealInput; Nov 20 review: none of these reached the planner).
       mealPrefs: mealPrefsFor(d),
-      locked: d.ready && d.ready.lock && Array.isArray(d.ready.lock.seq) ? { t: d.ready.lock.t, seq: d.ready.lock.seq.filter(x => !x.meal).map(x => x.id).filter(Boolean) } : null,
+      locked: typeof lockForEngine === "function" ? lockForEngine(d, city) : null, // R-43: the heart's plan, held as it showed
       wx: city ? wxFor(d, city) : null, sites: {}, eats: {} };
     if (city && d.date) {
       let on = cm.dates.get(d.date);
@@ -23767,6 +24160,17 @@ if (typeof window !== "undefined" && window.ENGINE2 && window.KEngine) (function
     if (eat) out.buy = { name: eat.name, lat: +eat.lat, lng: +eat.lng };
     return out;
   }
+  // R-43: what a heart tapped now keeps (ready.js readyMark stores plan.lock): the plan exactly as shown. Stops in order,
+  // the sights folded into them, a visit the fit shortened (its length then and before), the places to eat by meal, and
+  // the day's times, so a later time change re-plans it and says why.
+  function lockOfPlan(d, city, ep, stops) {
+    const its = ep.items || [], st = its.filter(x => x.t === "stop" && x.id != null), real = x => !x.packed && !x.onBoard && x.name;
+    const mins = {}; st.forEach(x => { if (x.fitMin) mins[x.id] = [x.fitMin, x.trimmedFrom]; });
+    return { t: typeof lockTimesNow === "function" ? lockTimesNow(d, city) : null, seq: stops.map(s => s.place.id),
+      picks: [...new Set(st.map(x => x.id).concat(ep.folded || []))], order: st.map(x => x.id), mins,
+      meals: { Lunch: its.filter(x => x.t === "meal" && x.meal === "Lunch" && real(x)).map(x => x.name), Dinner: its.filter(x => (x.t === "evening" || (x.t === "meal" && x.meal === "Dinner")) && real(x)).map(x => x.name) },
+      late: 0, quick: false, eve: "" };
+  }
   function toApp(d, city, ep) {
     const w = dayWindow(d, city); if (w.error) return w;
     if (!ep) return { error: "The new engine has no plan for this day." };
@@ -23830,8 +24234,8 @@ if (typeof window !== "undefined" && window.ENGINE2 && window.KEngine) (function
     const dropped = (ep.dropped || []).map(id => byId.get(String(id))).filter(Boolean);
     const walkKm = items.filter(i => i.type === "travel" && i.leg.mode === "walk").reduce((a, i) => a + (i.leg.km || 0), 0);
     return { city, w: Object.assign({}, w, { start: ep.start, endBy: ep.endBy }), items, stops, dropped, dropWhy: Object.assign({}, ep.dropWhy || {}), folded: (ep.folded || []).slice(), elsewhere: [], quickMeals: false, along: [], bonus: stops.filter(s => s.place.bonus).map(s => s.place), fill: [], noLunch: ep.noLunch || null, orderExtra: ep.orderExtra || 0, suggest: (ep.suggest || []).map(x => { const p = byId.get(String(x.id)); return p ? { place: p, minutes: x.minutes, far: x.far, rideMin: x.rideMin, must: !!x.must, voiced: !!x.voiced } : null; }).filter(Boolean),
-      meals, evening, swaps: [], closedToday: [], lock: { t: null, seq: stops.map(s => s.place.id), late: 0, quick: false, eve: "" }, locked: false, seen: false, seenBroke: false, seenSkipped: [],
-      lockBroken: false, routeX: null, start: ep.start, endBy: ep.endBy, end: ep.end, walkKm, over: !!ep.over,
+      meals, evening, swaps: [], closedToday: [], lock: lockOfPlan(d, city, ep, stops), locked: !!(ep.lockKept || ep.lockHeld), seen: false, seenBroke: false, seenSkipped: [],
+      lockBroken: (typeof lockWhyNow === "function" && lockWhyNow(d, city)) || false, routeX: null, start: ep.start, endBy: ep.endBy, end: ep.end, walkKm, over: !!ep.over,
       engine2: { leaveAt: ep.leaveAt || null, explain: ep.explain || [], explainKind: (ep.explain || []).map(E.explainKind), waysToFit: ep.waysToFit || null, leftOut: ep.leftOut || [], safe: !!ep.safe } };
   }
   // The engine chooses each untouched day's stops, so the old planner's late hand-out of a day trip stays off.
@@ -23851,4 +24255,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="9e630689-1795882468";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="183afd4c-1795892360";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
