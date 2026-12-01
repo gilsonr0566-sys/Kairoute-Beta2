@@ -12247,7 +12247,7 @@ function render() {
   // Choose sights redrawn on the same visit by anything (a plan or fit answer arriving, the clock): the card last
   // ticked, else the first card in view, stays where it was on screen (R-28; Nov 24 gate, Vienna: a badge above grew
   // to two lines 1-2 s after a tick and pushed the ticked card down 12 px).
-  if (paneMemo.key !== pkey) spotRef = null; // the card kept in place belongs to one visit of one day (Nov 28: a card ticked on day 4 was "kept" on day 5)
+  if (paneMemo.key !== pkey) { spotRef = null; heldOpen.clear(); } // the card kept in place belongs to one visit of one day (Nov 28: a card ticked on day 4 was "kept" on day 5)
   const spot = view === "sites" && paneMemo.key === pkey ? viewSpot() : null;
   // Every other screen: what the traveler last touched stays where it was (R-28).
   // The Trip page is one screen whichever day is open in it.
@@ -13376,7 +13376,7 @@ const cardLabels = (s, city, mine) => { const my = (mine || myTags()), hit = sit
 // A truly famous sight (must-see, World Heritage, or among the city's best known by the sources) always stays in
 // the main list, whatever the traveler's interests.
 function famousTrue(s, city) { if (s.mustSee || s.unesco) return true; const f = [...((city && city.sites) || [])].map(x => x.fame || 0).sort((a, b) => b - a), bar = Math.max(25, 0.3 * (f[4] || f[f.length - 1] || 0)); return (s.fame || 0) >= bar; }
-let openCard = null, picksOpen = true; // the traveler's own sights show first, open (outside review, Nov 20)
+let openCard = null, heldOpen = new Set(), picksOpen = true; // the traveler's own sights show first, open (outside review, Nov 20)
 // One card per sight, collapsed to three lines: tick, name and what it does to the day; time, price and how far;
 // interest labels. A tap opens the rest (one card at a time).
 // One time to head back (R-03, Nov 24 outside test: "Leave Rome by mid-afternoon" above a plan leaving St Peter's at
@@ -13439,7 +13439,7 @@ function siteCard(s, d, plan, nr) {
       ${P().access !== "none" && txt(s.access) ? `<p class="travelnote"><b>Access:</b> ${esc(s.access)}</p>` : ""}
       ${srcNote(s)}${fs === false ? `<button type="button" class="btn ghost small fitways" data-act="fitask" data-id="${esc(s.id)}">Ways to fit it in</button>` : !on ? `<span class="btn ghost small fitways fitslot" aria-hidden="true">Ways to fit it in</span>` : ""}
     </div>`;
-  const open = openCard === s.id ? " open" : "";
+  const open = openCard === s.id || heldOpen.has(s.id) ? " open" : ""; // a card kept open so the one tapped below it stays put stays open on later redraws too (R-28, Dec 1)
   // A card keeps its rows whatever the plan says (R-28, Nov 28 live check: ticking one sight put "Planned Thu" on two
   // cards above it as a new row, 28 px each, and the list under the finger moved).
   if (seen && !on) l3x.push(seen);
@@ -13455,12 +13455,15 @@ function siteCard(s, d, plan, nr) {
 // Tapping a card (anywhere but its tick box or a button) opens it and closes the one open before.
 function toggleCard(el) {
   const id = el.dataset.card, was = el.classList.contains("open"), keep = cardSpotOf(id, true); // the tapped card stays under the finger
+  spotRef = id; // and later redraws keep this card, the one last touched, in place, not a card ticked before it (R-28, Dec 1 live upright: 302 px)
   const prev = [...document.querySelectorAll("#view .site.open")]; prev.forEach(x => x.classList.remove("open"));
-  if (!was) el.classList.add("open"); openCard = was ? null : id;
+  if (!was) el.classList.add("open"); openCard = was ? null : id; prev.forEach(x => heldOpen.delete(x.dataset.card)); heldOpen.delete(id);
   // A card above it closing would otherwise pull it up (Nov 23 feel check: 270 px). Near the top of the list there is
   // no room to scroll back up to make up for it: then the card open before stays open, and nothing moves (Nov 27, Kotor
   // on a tablet: 37 px).
-  if (Math.abs(keep()) > 2) { prev.forEach(x => { if (x !== el) x.classList.add("open"); }); keep(); }
+  // A redraw then keeps it open as well (Dec 1 live tablet: the redraw a moment later closed it, and the card tapped
+  // went up 111 px with no room above to make up for it).
+  if (Math.abs(keep()) > 2) { prev.forEach(x => { if (x !== el) { x.classList.add("open"); heldOpen.add(x.dataset.card); } }); keep(); }
 }
 // Keeps what's on screen in place across a redraw: the first card in view stays where it was.
 const cardShown = x => !!(x && x.offsetParent && !x.closest("details:not([open]), .picksfold:not(.open) .anchorlist, .sorthold")); // closed folds still lay out in Chrome; so does the list held back while it is sorted (R-28, Nov 28: a held card was kept "in place", and the shown ones flew off)
@@ -13473,12 +13476,19 @@ function viewSpot() {
 }
 // Ticking keeps your place in the list: the card that followed the ticked one stays where it was on screen.
 function cardSpot(id) { spotRef = id; return cardSpotOf(id, true); } // the ticked card stays in its place (Nov 23), so it stays under the finger
+// A keeper made before the traveler touched the screen again is out of date: it would put back a card from before
+// that touch (R-28, Dec 1 live upright: a redraw just before a tap left a keeper for the card opened earlier; one frame
+// after the tap it scrolled that card back to its old place, and the card just tapped went up 402 px).
+let spotGen = 0;
+if (typeof document !== "undefined") for (const t of ["touchstart", "pointerdown", "wheel", "keydown"]) document.addEventListener(t, () => { spotGen++; }, { capture: true, passive: true });
 function cardSpotOf(id, self) {
+  const gen = spotGen;
   const el = [...document.querySelectorAll(`#view [data-card="${CSS.escape(id)}"]`)].find(cardShown); if (!el) return () => {};
   const cards = [...document.querySelectorAll("#view .sitesmain [data-card]")].filter(cardShown), k = cards.indexOf(el);
   const ref = self ? el : cards[k + 1] || cards[k - 1] || el, rid = ref.dataset.card, top = ref.getBoundingClientRect().top;
   if (!self) spotRef = rid;
   return () => { // returns how far the card is still off its place (0 when kept)
+    if (gen !== spotGen) return 0;
     const nx = [...document.querySelectorAll(`#view .sitesmain [data-card="${CSS.escape(rid)}"]`)].find(cardShown); if (!nx) return 0;
     const dy = nx.getBoundingClientRect().top - top; if (Math.abs(dy) < 1) return 0;
     // More than a screen away is not "the card moved a little": the card kept is not where the traveler is looking any
@@ -24271,4 +24281,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="dc91e04f-1796143598";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="4d388e48-1796168992";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
