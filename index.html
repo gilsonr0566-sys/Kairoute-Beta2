@@ -2061,6 +2061,17 @@ if (typeof module !== "undefined") module.exports = KEngine;
   // their own name here (their saved opening hours are filed under it); the plan's last step writes the shown one.
   const PLAIN_AT = { point: d => d.type === "port" || d.type === "embark" || d.type === "disembark" ? "the cruise port" : d.mode === "train" ? "the station" : d.mode === "flight" ? "the airport" : "your starting point",
     lodging: () => "your hotel", hotel: () => "your hotel", pier: () => "the pier" };
+  // A stop is told apart by its name (R-11, E81; outside test Dec 1: George Town's stops 2 and 3 were both "Local
+  // sight"). A place shown by the word for what it is, when that word says nothing ("Local sight") or another stop of
+  // the city has the same name ("Beach" twice), carries its own name in Latin letters with it: "Local sight (Hog Sty
+  // Bay)". Its own name is the name on signs, beneath on its card already; now it is on every row too. One rule for the
+  // planner's names pass and the app's own sight list (src/features/source-sights.js), so every screen says the same.
+  E.namesApart = list => { const all = (list || []).filter(s => s && typeof s.name === "string"), low = n => String(n).trim().toLowerCase();
+    const count = new Map(); for (const s of all) count.set(low(s.name), (count.get(low(s.name)) || 0) + 1);
+    for (const s of all) { const own = typeof s.local === "string" ? E.say(s.local, "") : "";
+      if (!own || low(own) === low(s.name) || s.name.includes("(" + own + ")")) continue;
+      if (/^local sight$/i.test(s.name.trim()) || count.get(low(s.name)) > 1) s.name = s.name.trim() + " (" + own + ")"; }
+    return list; };
   E.namesIn = b => {
     const fix = (o, f, plain) => { if (o && typeof o[f] === "string" && E.otherScript(o[f])) o[f] = E.say(o[f], plain); };
     for (const city of Object.values((b && b.cities) || {})) for (const k of ["sites", "farther"]) for (const s of (city && city[k]) || []) {
@@ -2072,6 +2083,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
       fix(s, "townName", "the town"); fix(s, "travelNote"); fix(s, "blurb");
       for (const x of s.townSights || []) fix(x, "name", "Local sight");
     }
+    for (const city of Object.values((b && b.cities) || {})) E.namesApart(["sites", "farther"].flatMap(k => (city && city[k]) || []));
     for (const d of (b && b.days) || []) if (d) for (const f of Object.keys(PLAIN_AT)) fix(d[f], "name", PLAIN_AT[f](d));
     for (const n of (b && b.placeNotes) || []) fix(n, "note");
     return b;
@@ -21476,6 +21488,11 @@ const SRC_UNLESS_LISTED = /\b(stadium|stadion|stadio|stade|estadio|est[áa]dio|s
 // tower as a 40 min visit): a business or an office, or an event rather than a place (unless it names its memorial or museum).
 // An office building is no stop unless it is a listed monument (the Chrysler Building) or World Heritage.
 const SRC_BUSINESS = /\b(stock exchange|exchange|headquarters|head office|offices?|corporation|company|bank)\b/i;
+// A transport system is how one gets about, not a place to visit (outside test Dec 1: "Tram transport in Vienna", 40 min
+// "At your hotel", on 9 trips; a repeat of the non-places class, Nov 22). Whatever kinds the encyclopedia gives it (a
+// network is filed under "structure"), a system, network or "X in <city>" article about getting around is no stop; a
+// transport museum, a single bridge, lift or funicular still is (rule R-15, E80).
+const SRC_SYSTEM = /\b((public|urban|city|tram|rail|bus|metro|ferry|water)\s+)?(transport|transportation|transit)\s+(in|of|system|network|authority)\b|\b(tram|tramway|trolleybus|bus|metro|subway|rail|railway|ferry|transit|transport|cable car)\s+(network|system)s?\b|^(trams|tramways|buses|trolleybuses|ferries|public transport|transport)(\s+in\b|$)/i;
 const SRC_EVENT = /\b(disaster|crash|accident|bombing|shooting|attack|explosion|derailment|collision|fire of \d{4})\b/i, SRC_MEMORIAL = /\b(memorial|monument|museum|cenotaph)\b/i;
 // What a place IS, from the encyclopedia's facts (the helper's kinds, Nov 22 audit), never from words in its name:
 //  - a thing you can stand in or at (a building, ruin, park, square, monument, natural place) is a place;
@@ -21530,7 +21547,8 @@ const srcTypeName = x => { const cat = srcKindOf(x)[1]; return cat && cat !== "S
 // English words only (the traveler's language), whatever language the rest of the name is in.
 const SRC_EN_KIND = /\b(museum|gallery|collection|basilica|cathedral|church|chapel|monastery|convent|abbey|catacombs?|mosque|synagogue|forum|baths|mausoleum|tomb|amphitheat(re|er)|theat(re|er)|ruins|acropolis|agora|shrine|temple|castle|fortress|fort|citadel|bastion|palace|villa|opera house|park|gardens?|square|fountain|statue|obelisk|bridge|gate|arch|stairs|steps|monument|memorial|beach|island|lighthouse|tower|market|bazaar|harbou?r|lake|bay|cave|hill|viewpoint|old town|aquarium|zoo)\b/i;
 const srcSaysKind = x => !nonLatin(x.name) && SRC_EN_KIND.test(x.name);
-const srcNotSpot = x => srcNotPlace(x) || (!!x.localName && !srcTypeName(x)) || (SRC_NEVER.test(x.name) && !(SRC_OLD_TOWN.test(x.name) && !/\b(metro|station|line|airport|bank|school|hospital)\b/i.test(x.name))) || SRC_BUSINESS.test(x.name) || (SRC_EVENT.test(x.name) && !SRC_MEMORIAL.test(x.name)) || ((SRC_UNLESS_LISTED.test(x.name) || /\bbuilding\b/i.test(x.name)) && !x.heritage && !x.unesco);
+const srcSystem = x => SRC_SYSTEM.test((x && x.name) || "") && !SRC_MEMORIAL.test(x.name);
+const srcNotSpot = x => srcNotPlace(x) || srcSystem(x) || (!!x.localName && !srcTypeName(x)) || (SRC_NEVER.test(x.name) && !(SRC_OLD_TOWN.test(x.name) && !/\b(metro|station|line|airport|bank|school|hospital)\b/i.test(x.name))) || SRC_BUSINESS.test(x.name) || (SRC_EVENT.test(x.name) && !SRC_MEMORIAL.test(x.name)) || ((SRC_UNLESS_LISTED.test(x.name) || /\bbuilding\b/i.test(x.name)) && !x.heritage && !x.unesco);
 // What kind of stop a name describes: a typical visit length, a category and whether it is a walk-past stop.
 const SRC_KINDS = [
   [/museum|museo|musei|museu|mus[ée]e|gallery|galleria|galer[ií]a|pinacoteca|collection/i, "Museum", 90],
@@ -21838,7 +21856,7 @@ function sourceSights(city, src) {
   { const mine = new Set(((typeof trip !== "undefined" && trip && trip.days) || []).flatMap(d => (d.mine || []).map(String)));
     for (const k of ["sites", "farther"]) if (Array.isArray(city[k])) city[k] = city[k].filter(s => { if (!s.srcOnly || !s.wd || mine.has(String(s.id))) return true;
       const x = src.stops.find(y => y.wd === s.wd); if (x && x.localName && !s.localOnly && !s.srcName && !srcSaysKind(Object.assign({}, x, { name: s.name }))) { const t = srcTypeName(x); if (!t) return false; s.srcName = s.name; s.local = s.local || s.name; s.name = t; s.localOnly = true; }
-      return !(x && k === "sites" && srcNotPlace(x)); }); }
+      return !(srcSystem(s) || (x && k === "sites" && srcNotPlace(x))); }); }
   const centre = srcCentre(city, src); if (!centre) return 0;
   const area = String(src.area || city.city).replace(/\s*\(.*\)/, "");
   // Saved source sights take today's name rule too (R-30: saved content passes today's rules when opened).
@@ -21882,6 +21900,8 @@ function sourceSights(city, src) {
   // the Sistine Chapel apart from the Vatican Museums, the Temple of Athena Nike apart from the Acropolis).
   { const mine = new Set(((typeof trip !== "undefined" && trip && trip.days) || []).flatMap(d => (d.mine || []).map(String)));
     for (const st of city.sites.filter(s => s.srcOnly && s.wd && !mine.has(String(s.id)))) if (srcWholeOf(st, src, allSites(city))) { city.sites.splice(city.sites.indexOf(st), 1); if (n) n--; } }
+  // No two stops share a name, and "Local sight" never stands alone: the planner's one rule (R-11, E81).
+  if (typeof KEngine !== "undefined" && KEngine.namesApart) KEngine.namesApart(allSites(city));
   if (n) { try { console.info(`Kairoute added ${n} sights from the sources for ${city.city}`); } catch (e) {} }
   return n;
 }
@@ -22961,8 +22981,14 @@ const TS_MOVE = [["flight", "Flight"], ["train", "Train"], ["ferry", "Ferry"], [
 // inGate: the airport or station you arrive at; fromGate: the one you leave the stop before from; homeGate: the one you
 // leave from to go home. leaveNight / homeNight: a leaving time in the small hours is "morning" (early that day) or
 // "night" (late that night, after midnight), asked as it is typed (R-01, R-41).
-const tsStay = o => Object.assign({ k: "stay", place: "", date: "", nights: 3, inBy: "flight", leaveAt: "", inAt: "", inGate: "", fromGate: "", leaveNight: "", hotel: "", homeBy: "flight", homeAt: "", homeGate: "", homeNight: "" }, o || {});
-const tsCruise = o => Object.assign({ k: "cruise", ship: "", board: "", date: "", aboard: "", inBy: "flight", leaveAt: "", inAt: "", inGate: "", fromGate: "", leaveNight: "", ports: [], end: "", endDate: "", off: "", homeBy: "flight", homeAt: "", homeGate: "", homeNight: "" }, o || {});
+const tsStay = o => Object.assign({ by: { inBy: false, homeBy: false }, k: "stay", place: "", date: "", nights: 3, inBy: "flight", leaveAt: "", inAt: "", inGate: "", fromGate: "", leaveNight: "", hotel: "", homeBy: "flight", homeAt: "", homeGate: "", homeNight: "" }, o || {});
+const tsCruise = o => Object.assign({ by: { inBy: false, homeBy: false }, k: "cruise", ship: "", board: "", date: "", aboard: "", inBy: "flight", leaveAt: "", inAt: "", inGate: "", fromGate: "", leaveNight: "", ports: [], end: "", endDate: "", off: "", homeBy: "flight", homeAt: "", homeGate: "", homeNight: "" }, o || {});
+// How the traveler gets somewhere is theirs to say (R-41, E77): the form's starting value is never read as their answer.
+// A stop the form opens starts with its ways unsaid (by.inBy / by.homeBy false) until the traveler presses one; until then
+// no button shows pressed, the list of missing details asks how, and a cruise's boarding day gets no flight in (they may
+// already be there, or come the day before). A stop given whole (a saved draft, a reading of the booking) is as given.
+const tsBy = (l, k) => !l ? "" : l.by && l.by[k] === false ? "" : l[k] || "";
+const TS_HERE = [["here", "Already there"]];
 const tsPort = o => Object.assign({ date: "", place: "", arrive: "", aboard: "", tender: false }, o || {});
 const tsEnd = l => l.k === "stay" ? (l.date ? addDays(l.date, Math.max(0, +l.nights || 0)) : "") : l.endDate;
 const tsWhere = l => l.k === "stay" ? l.place : l.end;
@@ -23016,7 +23042,33 @@ function tsCheck(legs) {
       const ds = l.ports.filter(p => p.date).map(p => p.date); if (new Set(ds).size < ds.length) return `${n}: two ports have the same date.`;
     }
     if (prev && tsEnd(prev) && l.date < tsEnd(prev)) return `${n} starts ${fmtDate(l.date)}, before the stop before it ends (${fmtDate(tsEnd(prev))}).`;
+    const clash = tsTimesClash(legs, i); if (clash) return `${n}: ${clash}`;
   }
+  const last = tsEnd(legs[legs.length - 1]), today = typeof todayISO === "function" ? todayISO() : "";
+  if (last && today && last < today) return `This trip ended on ${fmtDate(last)}, which has passed: check the dates.`;
+  return "";
+}
+// Times that can't both be true on one day (R-41, E78; Fable weekly test 2: a flight home at 5:00 am with the ship in at
+// 7:00 am, a flight out at 9:00 am before the flight in at 3:00 pm, both accepted and planned as "one plan"): on the day
+// a stop starts and the day it ends, what arrives comes before what leaves. A leaving time in the small hours said to be
+// "late that night" is after midnight, so after everything that day.
+const tsMin = t => /^\d\d:\d\d$/.test(t || "") ? +t.slice(0, 2) * 60 + +t.slice(3) : null;
+const tsClk = t => { const m = tsMin(t); return m == null ? t : typeof KEngine !== "undefined" && KEngine.clock ? KEngine.clock(m) : t; };
+function tsTimesClash(legs, i) {
+  const l = legs[i], prev = legs[i - 1], next = legs[i + 1], joinedIn = tsJoined(prev, l), joinedOut = !!next && tsJoined(l, next);
+  const here = bareName(l.k === "stay" ? l.place : l.board) || "there", end = bareName(tsWhere(l)) || "there";
+  // Arriving: the ride in (not when the stop starts straight from the one before), or off the ship into this stay.
+  const inT = joinedIn ? (l.k === "stay" && prev.k === "cruise" ? prev.off : "") : (l.k === "cruise" && tsBy(l, "inBy") === "here" ? "" : l.inAt);
+  const inWhat = joinedIn ? "you're off the ship" : "you arrive";
+  // Leaving at the end of this stop (not when the next starts straight from it): for the next stop or home.
+  const outT = joinedOut ? "" : next ? next.leaveAt : l.homeAt, outNight = (next ? next.leaveNight : l.homeNight) === "night" && tsSmall(outT);
+  const outWhat = (next ? "you leave " + end + " at " : "you leave " + end + " for home at ") + tsClk(outT);
+  if (l.k === "cruise") {
+    if (inT && l.aboard && tsMin(inT) >= tsMin(l.aboard)) return `you arrive in ${here} at ${tsClk(inT)}, after all aboard at ${tsClk(l.aboard)}. Check the times.`;
+    if (outT && l.off && !outNight && tsMin(outT) <= tsMin(l.off)) return `${outWhat}, before you're off the ship at ${tsClk(l.off)}. Check the times.`;
+    return "";
+  }
+  if ((+l.nights || 0) === 0 && inT && outT && !outNight && tsMin(outT) <= tsMin(inT)) return `${outWhat}, before ${inWhat} at ${tsClk(inT)} the same day. Check the times.`;
   return "";
 }
 // ---- R-41: every detail a day's plan depends on is asked here, up front (Richard, Nov 27: "all the information that has
@@ -23036,12 +23088,17 @@ function tsNeeds(legs) {
   legs.forEach((l, i) => {
     const prev = legs[i - 1], here = nm(l.k === "stay" ? l.place : l.board), id = k => `ts-${i}-${k}`;
     if (!tsJoined(prev, l)) {
-      const r = tsRide(l.inBy), from = prev ? nm(tsWhere(prev)) : "";
+      const inBy = tsBy(l, "inBy"), r = tsRide(inBy), from = prev ? nm(tsWhere(prev)) : "";
+      if (!inBy) need(id("inBy"), l.k === "cruise" ? `How you get to ${here} for the ship, or that you're already there` : prev ? `How you travel from ${from} to ${here}` : `How you get to ${here}`);
+      // Already there for the ship, or a cruise whose way there isn't said yet: no ride to time (asked how, above).
+    }
+    if (!tsJoined(prev, l) && (l.k !== "cruise" || (tsBy(l, "inBy") && tsBy(l, "inBy") !== "here"))) {
+      const inBy = tsBy(l, "inBy"), r = tsRide(inBy), from = prev ? nm(tsWhere(prev)) : "";
       if (prev && !l.leaveAt) need(id("leaveAt"), r ? `When your ${r} leaves ${from}` : `When you leave ${from}`);
-      if (prev && TS_GATE[l.inBy] && !bareName(l.fromGate)) need(id("fromGate"), `Which ${TS_GATE[l.inBy]} you leave ${from} from`);
+      if (prev && TS_GATE[inBy] && !bareName(l.fromGate)) need(id("fromGate"), `Which ${TS_GATE[inBy]} you leave ${from} from`);
       if (prev && tsSmall(l.leaveAt) && !l.leaveNight) need(id("leaveNight"), `Whether your ${l.leaveAt} ${r || "departure"} is early in the morning or late at night`);
-      if (!l.inAt) need(id("inAt"), r ? `When your ${r} ${l.inBy === "flight" ? "lands" : "arrives"} in ${here}` : `When you arrive in ${here}`);
-      if (TS_GATE[l.inBy] && !bareName(l.inGate)) need(id("inGate"), `Which ${TS_GATE[l.inBy]} you arrive at in ${here}`);
+      if (!l.inAt) need(id("inAt"), r ? `When your ${r} ${inBy === "flight" ? "lands" : "arrives"} in ${here}` : `When you arrive in ${here}`);
+      if (TS_GATE[inBy] && !bareName(l.inGate)) need(id("inGate"), `Which ${TS_GATE[inBy]} you arrive at in ${here}`);
     }
     if (l.k === "stay") { if ((+l.nights || 0) > 0 && !bareName(l.hotel)) need(id("hotel"), `Your hotel in ${here}`); }
     else {
@@ -23051,9 +23108,10 @@ function tsNeeds(legs) {
         if (!p.aboard) need(id(`p${j}-aboard`), `All-aboard time in ${nm(p.place)}`); });
       if (!l.off) need(id("off"), `When you're off the ship in ${nm(l.end)}`);
     }
-    if (i === legs.length - 1) { const r = tsRide(l.homeBy), at = nm(tsWhere(l));
+    if (i === legs.length - 1) { const homeBy = tsBy(l, "homeBy"), r = tsRide(homeBy), at = nm(tsWhere(l));
+      if (!homeBy) need(id("homeBy"), `How you leave ${at} to go home`);
       if (!l.homeAt) need(id("homeAt"), r ? `When your ${r} home leaves ${at}` : `When you leave ${at} to go home`);
-      if (TS_GATE[l.homeBy] && !bareName(l.homeGate)) need(id("homeGate"), `Which ${TS_GATE[l.homeBy]} you leave ${at} from`);
+      if (TS_GATE[homeBy] && !bareName(l.homeGate)) need(id("homeGate"), `Which ${TS_GATE[l.homeBy]} you leave ${at} from`);
       if (tsSmall(l.homeAt) && !l.homeNight) need(id("homeNight"), `Whether your ${l.homeAt} ${r || "departure"} is early in the morning or late at night`); }
   });
   return out;
@@ -23181,7 +23239,9 @@ function tsDays(legs) {
       }
       if (bareName(l.hotel)) hotels.push({ place: l.place.trim(), name: l.hotel.trim() });
     } else {
-      if (!joinedIn) add(gw({ date: l.date, destination: l.board.trim(), type: "arrival", mode: l.inBy, time: l.inAt || "10:30", estimated: est(l.inAt) }, l.inGate));
+      // Boarding day starts with a flight, train or ferry in only when the traveler said so (a way pressed, or a time they
+      // arrive): a cruise typed with ship times alone is never planned as flying in (E77).
+      const cIn = tsBy(l, "inBy"); if (!joinedIn && cIn !== "here" && (cIn || l.inAt)) add(gw({ date: l.date, destination: l.board.trim(), type: "arrival", mode: cIn || l.inBy || "flight", time: l.inAt || "10:30", estimated: est(l.inAt) || !cIn }, l.inGate));
       add({ date: l.date, destination: l.board.trim(), type: "embark", allAboard: l.aboard || "17:00", estimated: est(l.aboard) });
       const ports = l.ports.filter(p => p.date && bareName(p.place)).sort((a, b) => a.date.localeCompare(b.date));
       for (let dt = addDays(l.date, 1); dt < l.endDate; dt = addDays(dt, 1)) {
@@ -23213,22 +23273,22 @@ function tsNightF(id, key, i, t, date, v) {
   const day = date ? `${fmtDow(date)} ${fmtDate(date)}` : "that day";
   return `<div class="field"><span class="lbl" id="${id}">${esc(t)} is in the small hours. Which is it?</span><div class="seg" role="group" aria-labelledby="${id}"${wiz && wiz.missAsk && !v ? ` aria-invalid="true"` : ""}><button type="button" data-ts="set" data-i="${i}" data-key="${key}" data-v="morning" aria-pressed="${v === "morning"}">Early on ${esc(day)}</button><button type="button" data-ts="set" data-i="${i}" data-key="${key}" data-v="night" aria-pressed="${v === "night"}">Late on ${esc(day)}, after midnight</button></div></div>`;
 }
-const tsSeg = (i, key, v, list) => `<div class="seg" role="group" aria-label="How you travel">${list.map(([k, l]) => `<button type="button" data-ts="set" data-i="${i}" data-key="${key}" data-v="${k}" aria-pressed="${v === k}">${l}</button>`).join("")}</div>`;
+const tsSeg = (i, key, v, list) => `<div class="seg" role="group" aria-label="How you travel" id="ts-${i}-${key}" tabindex="-1"${wiz && wiz.missAsk && !v ? ` aria-invalid="true"` : ""}>${list.map(([k, l]) => `<button type="button" data-ts="set" data-i="${i}" data-key="${key}" data-v="${k}" aria-pressed="${v === k}">${l}</button>`).join("")}</div>`;
 function tsGetHere(l, i, legs) {
   const prev = legs[i - 1]; if (tsJoined(prev, l)) return "";
   const from = prev ? tsWhere(prev) : "", word = l.k === "cruise" ? "Getting to the ship" : "Getting there", here = l.k === "cruise" ? l.board : l.place;
-  const kind = TS_GATE[l.inBy], K = kind ? kind[0].toUpperCase() + kind.slice(1) : "";
-  return `<div class="field"><span class="lbl">${word}${l.k === "cruise" ? " (if you arrive the same day)" : ""}</span>${tsSeg(i, "inBy", l.inBy, TS_MOVE)}</div>
-    ${prev && from ? `<div class="row2">${tsTimeF(`ts-${i}-leaveAt`, `Leave ${esc(bareName(from))} at`, l.leaveAt)}${tsGateF(`ts-${i}-fromGate`, `${K} in ${esc(bareName(from))}`, l.fromGate, from, l.inBy)}</div>${tsNightF(`ts-${i}-leaveNight`, "leaveNight", i, l.leaveAt, tsEnd(prev), l.leaveNight)}` : ""}
-    <div class="row2">${tsTimeF(`ts-${i}-inAt`, `Arrive in ${esc(bareName(here) || "town")} at`, l.inAt)}${tsGateF(`ts-${i}-inGate`, `${K} in ${esc(bareName(here) || "town")}`, l.inGate, here, l.inBy)}</div>`;
+  const kind = TS_GATE[tsBy(l, "inBy")], K = kind ? kind[0].toUpperCase() + kind.slice(1) : "";
+  return `<div class="field"><span class="lbl">${word}${l.k === "cruise" ? " (if you arrive the same day)" : ""}</span>${tsSeg(i, "inBy", tsBy(l, "inBy"), l.k === "cruise" && !prev ? TS_MOVE.concat(TS_HERE) : TS_MOVE)}</div>
+    ${prev && from ? `<div class="row2">${tsTimeF(`ts-${i}-leaveAt`, `Leave ${esc(bareName(from))} at`, l.leaveAt)}${tsGateF(`ts-${i}-fromGate`, `${K} in ${esc(bareName(from))}`, l.fromGate, from, tsBy(l, "inBy"))}</div>${tsNightF(`ts-${i}-leaveNight`, "leaveNight", i, l.leaveAt, tsEnd(prev), l.leaveNight)}` : ""}
+    <div class="row2">${tsTimeF(`ts-${i}-inAt`, `Arrive in ${esc(bareName(here) || "town")} at`, l.inAt)}${tsGateF(`ts-${i}-inGate`, `${K} in ${esc(bareName(here) || "town")}`, l.inGate, here, tsBy(l, "inBy"))}</div>`;
 }
 // How the trip ends is asked once, after the last stop and the buttons that add more (outside review, Nov 20: it was
 // asked on the first stop, before the traveler had said where else they were going).
 function tsGoHome(l, i, legs) {
   if (!l || i !== legs.length - 1) return "";
-  const at = tsWhere(l), kind = TS_GATE[l.homeBy];
-  return `<div class="tsleg tshome"><div class="field"><span class="lbl">Going home from ${esc(bareName(at) || "here")}</span>${tsSeg(i, "homeBy", l.homeBy, TS_MOVE)}</div>
-    <div class="row2">${tsTimeF(`ts-${i}-homeAt`, `${l.homeBy === "flight" ? "Flight" : l.homeBy === "train" ? "Train" : l.homeBy === "ferry" ? "Ferry" : "Leave"} at`, l.homeAt)}${tsGateF(`ts-${i}-homeGate`, `${kind ? kind[0].toUpperCase() + kind.slice(1) : ""} in ${esc(bareName(at) || "town")}`, l.homeGate, at, l.homeBy)}</div>
+  const at = tsWhere(l), kind = TS_GATE[tsBy(l, "homeBy")];
+  return `<div class="tsleg tshome"><div class="field"><span class="lbl">Going home from ${esc(bareName(at) || "here")}</span>${tsSeg(i, "homeBy", tsBy(l, "homeBy"), TS_MOVE)}</div>
+    <div class="row2">${tsTimeF(`ts-${i}-homeAt`, `${tsBy(l, "homeBy") === "flight" ? "Flight" : tsBy(l, "homeBy") === "train" ? "Train" : tsBy(l, "homeBy") === "ferry" ? "Ferry" : "Leave"} at`, l.homeAt)}${tsGateF(`ts-${i}-homeGate`, `${kind ? kind[0].toUpperCase() + kind.slice(1) : ""} in ${esc(bareName(at) || "town")}`, l.homeGate, at, tsBy(l, "homeBy"))}</div>
     ${tsNightF(`ts-${i}-homeNight`, "homeNight", i, l.homeAt, tsEnd(l), l.homeNight)}</div>`;
 }
 function tsLegHTML(l, i, legs) {
@@ -23330,7 +23390,7 @@ document.addEventListener("click", e => {
   if (a === "addcruise" && L.length === 1 && L[0].k === "stay" && !bareName(L[0].place) && !L[0].date && !bareName(L[0].hotel)) L.splice(0, 1);
   if (a === "addstay" || a === "addcruise") { tsFill(L); L.push(tsNext(a === "addcruise" ? "cruise" : "stay", L)); }
   if (a === "del" && L.length > 1) L.splice(i, 1);
-  if (a === "set" && L[i]) L[i][b.dataset.key] = b.dataset.v;
+  if (a === "set" && L[i]) { L[i][b.dataset.key] = b.dataset.v; if (/^(inBy|homeBy)$/.test(b.dataset.key)) L[i].by = Object.assign({}, L[i].by, { [b.dataset.key]: true }); }
   if (a === "addport" && L[i]) { const ps = L[i].ports, lastD = ps.length ? ps[ps.length - 1].date : L[i].date; ps.push(tsPort({ date: lastD ? addDays(lastD, 1) : "" })); if (L[i].endDate && lastD && addDays(lastD, 1) >= L[i].endDate) L[i].endDate = addDays(lastD, 2); }
   if (a === "delport" && L[i]) L[i].ports.splice(+b.dataset.j, 1);
   redrawStill();
@@ -23350,7 +23410,8 @@ document.addEventListener("change", e => {
 });
 if (typeof window !== "undefined") {
   // Test hook: the days a list of stops makes (the same rules the form uses).
-  window.__kairouteTripSteps = legs => { const L = legs.map(l => l.k === "cruise" ? tsCruise(Object.assign({}, l, { ports: (l.ports || []).map(tsPort) })) : tsStay(l)); tsFill(L); const err = tsCheck(L); if (err) return { err }; const needs = tsNeeds(L).map(x => x.f + " " + x.what); const r = tsDays(L); mergeBoarding(r.days); sequenceDates(r.days); return { needs, meta: r.days.map(d => [d.date, d.type, d.gateWant || "", d.nightDep || ""].join("|")), days: r.days.map(d => [d.date, d.type, d.destination, d.mode, d.time || "", d.type === "port" ? d.portArrive + "-" + d.allAboard : d.type === "embark" ? d.allAboard : "", d.estimated ? "est" : ""].join("|")), ship: r.ship }; };
+  window.__kairouteTripSteps = legs => { const said = l => ({ by: Object.assign({ inBy: "inBy" in l, homeBy: "homeBy" in l }, l.by) }); // a way given is a way said, as if pressed
+    const L = legs.map(l => l.k === "cruise" ? tsCruise(Object.assign({}, l, said(l), { ports: (l.ports || []).map(tsPort) })) : tsStay(Object.assign({}, l, said(l)))); tsFill(L); const err = tsCheck(L); if (err) return { err }; const needs = tsNeeds(L).map(x => x.f + " " + x.what); const r = tsDays(L); mergeBoarding(r.days); sequenceDates(r.days); return { needs, meta: r.days.map(d => [d.date, d.type, d.gateWant || "", d.nightDep || ""].join("|")), days: r.days.map(d => [d.date, d.type, d.destination, d.mode, d.time || "", d.type === "port" ? d.portArrive + "-" + d.allAboard : d.type === "embark" ? d.allAboard : "", d.estimated ? "est" : ""].join("|")), ship: r.ship }; };
 }
 // ---------- Days at sea: get ready for the next ports ----------
 // A day at sea (or a port day spent on board) is a paid trip day too, so it gets its own page instead of an empty
@@ -24281,4 +24342,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="4d388e48-1796168992";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="aaee6043-1796196936";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
