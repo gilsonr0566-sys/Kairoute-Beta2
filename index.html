@@ -417,6 +417,21 @@ body.dragging-on { user-select: none; -webkit-user-select: none; }
 .partchk { display: inline-flex; gap: 6px; align-items: center; font-size: .9rem; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; background: var(--card); }
 .partchk small { color: var(--muted); }
 ol.parts { margin: 4px 0 6px; padding-left: 1.3em; font-size: .9rem; }
+/* Simpler pages (Dec 4): the Day plan's glance strip never squeezes its buttons over the figures (tablet, Barcelona arriving
+   day: "Choose sights" was drawn on top of the walking tile). When the strip is too narrow, the buttons take their own row. */
+.plantop { container-type: inline-size; }
+@container (max-width: 680px) {
+  .daysum.n3, .daysum.n4 { grid-template-columns: repeat(var(--cells, 3), max-content) minmax(0, 1fr) !important; }
+  .daysum.n4 { --cells: 4; }
+  .daysum.n3 > .daytools, .daysum.n4 > .daytools { grid-column: 1 / -1; border-left: 0 !important; border-top: 1px solid var(--line) !important; justify-content: flex-start; }
+}
+/* Simpler pages (Dec 4): on the Day plan a visit's places sit side by side, each with its time, instead of one per line.
+   Flex items stay separate lines in the page's text, so the screen check reads them as before. The Guide keeps the list. */
+.tl .what ol.parts { display: flex; flex-wrap: wrap; gap: 2px 14px; list-style: none; padding-left: 0; margin: 4px 0 4px; font-size: .86rem; }
+.tl .what ol.parts li { margin: 0; }
+.tl .what ol.parts li small { white-space: nowrap; }
+.tl .what ol.parts li b { font-weight: 600; }
+.tl .what ol.parts li::before { content: counter(list-item) ". "; color: var(--muted); font-weight: 600; }
 ol.parts li { margin: 2px 0; }
 ol.parts small { color: var(--muted); }
 ol.parts .cue { display: block; color: var(--muted); font-style: italic; }
@@ -1314,9 +1329,14 @@ details.morefold:not([open]) { padding-bottom: 0 !important; }
 @media (max-width: 640px) {
   .dayhead { flex-wrap: wrap; gap: 8px; }
   .dayhead > div:first-child { flex-basis: 100%; }
-  .dayhead .cdchip { flex: 1 1 auto; min-width: 0; }
-  .dayhead .cdchip > summary { justify-content: center; min-height: 46px; }
+  .dayhead .cdchip { flex: 1 1 0; min-width: 0; }
+  .dayhead .cdchip > summary { justify-content: center; min-height: 46px; padding: 4px 10px; }
   .cdchip .cdbig { font-size: 1.5rem; }
+  /* Simpler pages (Richard, Dec 4: "a lot to take in"): on phones the countdown and the main action share one row, so the
+     first stop comes a row sooner. The ship icon steps aside when room is short; the words and the time stay. */
+  .dayhead .cdchip:not(.pinned) .cdico { display: none; }
+  .dayhead .cdchip:not(.pinned) .cdwords { min-width: 0; }
+  .dayhead .cdchip:not(.pinned) .cdlbl, .dayhead .cdchip:not(.pinned) .cdto { white-space: nowrap; }
 }
 /* Offline: "Ready for offline" card (Trip screen, Settings) and the one-line banner on the Day plan and Guide */
 /* Partner offer (demo): mobile data for the trip. Card on the Trip screen + a sheet over the page. */
@@ -1610,6 +1630,14 @@ html.clock12 .tl { grid-template-columns: 70px 30px 1fr; }
 }
 .hero.seen .heroacts, .hero.seen .wordmark, .hero.seen .tagline, .hero.seen .herosub, .hero.seen .k-anim * { animation: none !important; opacity: 1 !important; stroke-dashoffset: 0 !important; transform: none !important; }
 .engine2why > summary .cnt { color: var(--muted); font-weight: 500; margin-left: 6px; }
+/* Simpler pages (Dec 4): a day head with a countdown and several tools (Guide on a ship day, tablet upright or a phone
+   sideways) takes a second row instead of squeezing the day's name to nothing and running off the screen. On a wide
+   tablet it stays one row. */
+@media (min-width: 641px) {
+  html .pagehead.dayhead:has(.cdchip) { flex-wrap: wrap; }
+  html .pagehead.dayhead:has(.cdchip) > div:first-child { flex: 1 1 300px; min-width: 0; }
+  html .pagehead.dayhead:has(.cdchip) > .headacts { margin-left: auto; }
+}
 </style>
 
 <header class="top" hidden><!-- shown by the first render when the screen needs it: opening on Home it stayed on screen for the 1-2 s the app takes to start, then vanished and Home jumped up 178px (client feel test, Nov 23 2026) -->
@@ -4298,7 +4326,9 @@ if (typeof module !== "undefined") module.exports = KEngine;
     // stops are kept for it, so no other day takes them later. Only safety can still take a stop off (closed that date, or
     // the day would run past its time to be back), and the plan says why (dropWhy). A time change unlocks it (the app
     // sends no lock then, and the screen says what changed).
-    const pinOf = d => d && d.locked && Array.isArray(d.locked.picks) && d.locked.picks.length ? d.locked : null;
+    // A locked day with no stops is locked too: it stays empty (Dec 4 gate: an arrival day locked empty took a chapel
+    // when new guide data made it fit).
+    const pinOf = d => d && d.locked && Array.isArray(d.locked.picks) ? d.locked : null;
     const pins = days.map(pinOf), pinHas = (k, id) => !!(pins[k] && pins[k].picks.map(String).includes(String(id)));
     const pinned = days.map((d, i) => { const p = pins[i]; if (!p) return d; const order = (p.order || []).map(String);
       // (Its picks keep what they were: the traveler's own stay theirs, the app's stay the app's, so each is fitted as before.)
@@ -4822,7 +4852,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
     const had = m => ((L.meals || {})[m] || []).map(n => E.eatKey(n)).sort().join("|");
     return !L.meals || (eat("Lunch") === had("Lunch") && eat("Dinner") === had("Dinner")); };
   const planAll = bucket => {
-    const days = bucket.days || [], lockOf = d => d && d.locked && Array.isArray(d.locked.picks) && d.locked.picks.length ? d.locked : null;
+    const days = bucket.days || [], lockOf = d => d && d.locked && Array.isArray(d.locked.picks) ? d.locked : null;
     if (!days.some(lockOf)) return planAllRaw(bucket);
     const held = new Set(), run = () => planAllRaw(Object.assign({}, bucket, { days: days.map((d, i) => held.has(i) || !d.locked ? d : Object.assign({}, d, { locked: null })) }));
     let out = run();
@@ -11203,7 +11233,7 @@ function picksBlock(s, compact) {
   const pk = s.picks || [];
   if (!pk.length) return s.quick ? "" : (aiReady() ? `<div class="picks"><div class="pickhead"><span class="badge">PRO</span><b>Pro guide's tips</b></div><button class="btn ghost small" data-act="picks" data-id="${esc(s.id)}" ${pickPromise[s.id] ? "disabled" : ""}>${pickPromise[s.id] ? "Asking the guide…" : "Get the pro guide's tips"}</button></div>` : "");
   const ic = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d.split("|").map(x => `<path d="${x}"/>`).join("")}</svg>`;
-  return `<div class="picks"><div class="pickhead"><span class="badge">PRO</span><b>Pro guide's tips</b><span class="lede">What a private guide would show you here</span></div>
+  return `<div class="picks"><div class="pickhead"><span class="badge">PRO</span><b>Pro guide's tips</b></div>
     <ul>${pk.map(x => `<li><span class="pic">${ic(PICK_KINDS[x.k][1])}</span><span><span class="pk">${PICK_KINDS[x.k][0]}</span>${esc(x.t)}</span></li>`).join("")}</ul></div>`;
 }
 async function goDeeper(site, city) {
@@ -13824,8 +13854,8 @@ function renderSites(d) {
     ${[["all", "All"], ["must", "Must-sees"], ["touristy", "Famous"], ["local", "Local favorites"]].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${f === k}">${l}</button>`).join("")}
   </div>
   ${timeMeter(plan, d)}${plan && !plan.error ? laterEndBanner(d, plan) + elsewhereNote(plan) : ""}
-  <div class="card suggest"><div><h3>Let your guide plan it</h3><p class="lede small">The best stops for ${nDays > 1 ? `all ${nDays} days` : "today"} in ${esc(city.city)}, fitted to your hours, pace and interests. Nothing repeats.</p>${picksDaysHint(city)}</div>
-    <div class="actions"><button class="btn small" data-act="suggesttour">Suggest my tour</button><button class="btn ghost small" data-act="freshpicks">Fresh sights for this day only</button></div>${suggestNow(d) ? `<p class="banner" id="suggestNote" role="status">${esc(suggestNow(d))}</p>` : ""}${movedNote ? `<p class="banner ok" id="movedNote" role="status">${esc(movedNote)}</p>` : ""}</div>
+  <div class="card suggest"><div><h3>Let your guide plan it</h3><p class="lede small">${nDays > 1 ? `All ${nDays} days` : "Today"} in ${esc(city.city)}, fitted to your hours and interests.</p>${picksDaysHint(city)}</div>
+    <div class="actions"><button class="btn small" data-act="suggesttour">Suggest my tour</button><button class="btn ghost small" data-act="freshpicks" title="Fresh sights for this day only">Just this day</button></div>${suggestNow(d) ? `<p class="banner" id="suggestNote" role="status">${esc(suggestNow(d))}</p>` : ""}${movedNote ? `<p class="banner ok" id="movedNote" role="status">${esc(movedNote)}</p>` : ""}</div>
   ${city.ai ? `<p class="ai-note">This guide was written by an earlier AI guide. Every place is on the map, but its descriptions are not confirmed, and the hours, tickets and prices it gave are left out because no source backs them. Check before you go.</p>` : city.builtin ? `<p class="ai-note">Kairoute guide. Hours and prices are typical: check before you go.</p>` : ""}${city.sites.some(x => x.srcOnly) ? `<p class="ai-note">More sights come from checked sources (Wikidata, Wikipedia, heritage registers); their short descriptions are from Wikivoyage (CC BY-SA). Each one's full story is written when you add it to a day.</p>` : ""}
   </div><div class="sitesmain pane" data-pane="sites">
   ${bumpedNote(d)}${pickbar}
@@ -14390,10 +14420,12 @@ function renderPlan(d) {
   // After the free time the way back follows on the clock: its rides and fixed steps start when the free time ends.
   const freeShift = freeOn && plan.items[freeAt] && KEngine.fin(plan.items[freeAt].time) && F.leaveBy > plan.items[freeAt].time ? F.leaveBy - plan.items[freeAt].time : 0;
   // Free time before a meal: the wait sits where it is spent, after the stop before it and before the way there.
+  // On a ship, train or flight day every free-time row also names the day's leave-by (rule R-47, Dec 4: Mykonos free time
+  // before lunch said only when to leave for lunch, not when to leave for the ship).
   const mealFree = (mi, it) => { const m = plan.items[mi]; if (!m || m.type !== "meal" || !(m.early >= MEAL_FREE) || m.place.onBoard || m.place.packed) return "";
     const lg = it && it.type === "travel" ? it.leg.min || 0 : 0, go = m.time - lg, from = plan.items.slice(0, mi).reverse().find(x => x.type !== "travel");
     const near = from && from.type !== "start" && from.place && from.place.name ? " near " + from.place.name : "";
-    return `<div class="tl freetime"><div class="time"><span class="ta">Until</span><span class="tt">${fmt(go)}</span></div><div class="rail"><div class="dot bonusdot">+</div></div><div class="what"><div class="nm">Free time: ${dur(m.early)}</div><div class="sub">${esc(`Yours to spend as you like${near}. Leave by ${fmt(go)} for ${m.meal.label.toLowerCase()} at ${m.place.name} at ${fmt(m.time)}.`)} <button type="button" class="linkbtn" data-goto="sites">See what fits</button></div></div></div>`; };
+    return `<div class="tl freetime mealwait"><div class="time"><span class="ta">Until</span><span class="tt">${fmt(go)}</span></div><div class="rail"><div class="dot bonusdot">+</div></div><div class="what"><div class="nm">Free time: ${dur(m.early)}</div><div class="sub">${esc(`Yours to spend as you like${near}. Leave by ${fmt(go)} for ${m.meal.label.toLowerCase()} at ${m.place.name}.`)}${F && F.fixed && KEngine.fin(F.leaveBy) ? ` <b>${esc(`Leave for ${deadlineWord(d)} by ${fmt(F.leaveBy)} at the latest.`)}</b>` : ""} <button type="button" class="linkbtn" data-goto="sites">See what fits</button></div></div></div>`; };
   const rows = plan.items.map((it0, idx) => {
     const it = freeShift && idx >= freeAt && it0.type !== "end" && it0.type !== "evening" ? Object.assign({}, it0, { time: it0.time + freeShift }) : it0;
     const pv = plan.items[idx - 1], nx = plan.items[idx + 1], rideIn = pv && pv.type === "travel" && pv.leg.mode !== "walk" && legKind(pv.leg), rideOut = nx && nx.type === "travel" && nx.leg.mode !== "walk" && legKind(nx.leg);
@@ -14480,14 +14512,17 @@ ${partsList(s, it.time)}${stopLiveNotes(it, d)}</div></div>`;
   // The map key lists only what today's map really shows (no "Hotel" on a cruise day).
 // One deadline clock only: when the countdown shows, the "back on board" tile is left out (Richard, Nov 13).
   const cdHTML = countdownCard(d, plan), walkTile = plan.walkKm >= 0.15; // under about 0.1 mi of walking says nothing
+  // Say it once (Richard, Dec 4: "a lot to take in"): when the last stop is done is the timeline's own last row, so the
+  // strip shows it only as "back on board" on a ship day with no countdown in the head (the one deadline clock).
+  const endTile = !cdHTML && d.type === "port";
   return `
   ${pageHead(d, plan, [], tourBtnHTML())}
   <div class="plangrid"><div class="plantop">
-  ${fixedLine(d, plan)}${timedDay(d) ? backNoticeHTML() : ""}<div class="daysum n${(F.fixed ? 1 : 2) + (walkTile ? 1 : 0) + (cdHTML ? 0 : 1)}" role="group" aria-label="Today at a glance">
+  ${fixedLine(d, plan)}${timedDay(d) ? backNoticeHTML() : ""}<div class="daysum n${(F.fixed ? 1 : 2) + (walkTile ? 1 : 0) + (endTile ? 1 : 0)}" role="group" aria-label="Today at a glance">
     ${F.fixed ? "" : canLen && hoursLimits(d, plan) ? `<div class="hrscell">${hoursTileHTML(d, plan, dur(F.len))}</div>` : `<div><b>${dayHoursText(F)}</b><span>${dur(F.len)}</span></div>`}
     <div><b>${stopsN}${optN ? " + " + optN : ""}</b><span>${stopsN === 1 ? "sight" : "sights"}${optN ? (added ? " + added by Kairoute" : " + optional") : ""}${plan.along.length && !optN ? ` · ${plan.along.length} on the way` : ""}</span></div>
     ${walkTile ? `<div><b>${distTxt(plan.walkKm)}</b><span>walking</span></div>` : ""}
-    ${cdHTML ? "" : `<div><b>${fmt(plan.end)}</b><span>${d.type === "port" ? "back on board" : "last stop done"}</span></div>`}
+    ${endTile ? `<div><b>${fmt(plan.end)}</b><span>back on board</span></div>` : ""}
     <div class="daytools"><div class="toolrow"><button class="btn ghost small" data-goto="sites">Choose sights</button>${gtBtnHTML()}
     <details class="moremenu planmore"><summary aria-label="More options for today">More</summary><div class="menupanel" role="menu">
       <div class="menugroup">Plan this day</div>
@@ -14706,7 +14741,7 @@ function renderTour(d) {
   // train and flight days (the same one as on the Day plan), and the two small tools. Follow me sits just below.
   const head = `<div class="tourhead"><div class="tourwhere"><div class="eyebrow">Tour · ${esc(dayName(d))} · ${esc(fmtDate(d.date))}</div>
       <div class="tourbar"><i style="width:${pct}%"></i></div><div class="lede small">Step ${T.i + 1} of ${steps.length} · planned for ${fmt(st.time)}</div></div>
-    ${countdownCard(d, plan)}${headActs([gtBtnHTML(), camBtnHTML(), `<button class="btn ghost small" data-act="tourexit">Exit tour</button>`])}</div>${followBar()}${groupBar()}`;
+    ${countdownCard(d, plan)}${headActs([followBtn(), gtBtnHTML(), camBtnHTML(), `<button class="btn ghost small" data-act="tourexit">Exit tour</button>`])}</div>${followBar()}${groupBar()}`;
   let body = "";
   if (T.phase === "walk" && st.type !== "start") {
     const nm = stepName(st);
@@ -14858,10 +14893,15 @@ function tourPart(auto) {
   stopAudio(); T.part = (T.part || 0) + 1; save(); render(); if (!auto) toTop();
   const x = pp[T.part]; if (quietHold(st.place)) return; speakText("part:" + st.place.id + ":" + x.k, partSpeech(st.place, x.k, false));
 }
-function followBar() {
+// Follow me is a tool in the tour's head (simpler pages, Dec 4: its own row only explained the button). The row under the
+// head shows only when there is something to say: the distance while it follows you, or why it can't.
+function followBtn() {
   const on = geoState === "on" || geoState === "asking";
-  return `<div class="follow"><button class="btn ${on ? "" : "ghost"} small" data-act="follow" aria-pressed="${on}">📍 Follow me: ${on ? "On" : "Off"}</button>
-    <span class="lede">${geoState === "on" ? `The story starts by itself when you arrive. <b id="geoDist"></b>` : esc(geoMsg || "Turn on to start each story automatically when you arrive.")}</span></div>`;
+  return `<button class="btn ${on ? "" : "ghost"} small" data-act="follow" aria-pressed="${on}" title="Starts each story by itself when you arrive">📍 Follow me: ${on ? "On" : "Off"}</button>`;
+}
+function followBar() {
+  if (geoState !== "on" && !geoMsg) return "";
+  return `<div class="follow"><span class="lede">${geoState === "on" ? `The story starts by itself when you arrive. <b id="geoDist"></b>` : esc(geoMsg)}</span></div>`;
 }
 function startTourTimer() { if (tourTimer) clearInterval(tourTimer); tickTour(); tourTimer = setInterval(tickTour, 15000); }
 function renderGuideOnly() { if (view === "guide" || view === "tour") { redrawStill(); } }
@@ -18137,7 +18177,7 @@ function stopHoursLine(it) {
   const h = it.hours; if (!h || (!h.need && !h.spans && !h.notes && !h.holiday)) return "";
   const bits = [];
   if (h.spans && h.spans.length) bits.push(`Open ${esc(spanTxt(h.spans))}${h.last != null ? `, last entry ${fmt(h.last)}` : ""}${it.wait ? " (you start at opening)" : ""}${h.seasonChange ? " (the shorter of its seasonal hours)" : ""} <small>${esc(HOURS_SRC[h.src] || h.src || "listed hours")}</small>`);
-  else if (h.unknown) bits.push(`<span class="hoursunk">Hours not confirmed</span>: planned as if open ${fmt(h.planned[0])}–${fmt(h.planned[1])}. Check before you go`);
+  else if (h.unknown) bits.push(`<span class="hoursunk">Hours not confirmed</span>: planned ${fmt(h.planned[0])}–${fmt(h.planned[1])}, check before you go`);
   else if (h.allDay) bits.push("Open all day");
   if (h.holiday) bits.push(`${esc(h.holiday)} (public holiday): hours not confirmed`);
   (h.notes || []).filter(n => !/public holiday/.test(n)).forEach(n => bits.push(esc(n[0].toUpperCase() + n.slice(1))));
@@ -20739,7 +20779,7 @@ function lockForEngine(d, city) {
   if (L.t && lockTimeWhy(L.t, lockTimesNow(d, city), d)) return null;
   // A heart from before Nov 28 kept only the stops' ids (seq): held as those stops, its places to eat not held.
   const picks = Array.isArray(L.picks) ? L.picks : Array.isArray(L.seq) ? L.seq.filter(x => x != null && typeof x !== "object") : [];
-  if (!picks.length) return null;
+  // A day locked with no stops (an arrival day) is held empty too: new guide data never adds a stop to it (Dec 4 gate).
   return { picks: picks.slice(), order: (Array.isArray(L.order) ? L.order : picks).slice(), mins: L.mins || null, meals: L.meals || null };
 }
 // Why a locked day can't be held (a time it depends on changed), in plain words; "" while it holds.
@@ -21327,6 +21367,13 @@ function rules(text, info = {}) {
   P.rows.forEach(r => { if (r.until == null || r.leave == null) return; const n = r.notes.find(x => /^Free time: /.test(x)), m = n && dur(n.replace(/^Free time: /, ''));
     if (m != null && m > r.until - r.leave + 2) add('S2', 'free time fits its clock', `"${n}" until ${clock(r.until)}, but ${r.name} is left at ${clock(r.leave)}`); });
   // ---- S2: what the screen says must add up
+  // Every free-time row on a ship, train or flight day names the day's leave-by, in its "until" or its words (R-47, Dec 4:
+  // free time before lunch on Mykonos said when to leave for lunch, never when to leave for the ship). A traveler reading
+  // only that row must still see the time that counts.
+  if (P.leaveBy != null) P.rows.forEach(r => { if (r.until == null) return; const k = r.notes.findIndex(x => /^Free time: /.test(x)); if (k < 0) return;
+    const said = r.notes.slice(k).join(' '), ts = [r.until].concat([...said.matchAll(/\b\d{1,2}:\d\d(?:\s*[ap]m)?/gi)].map(m => T(m[0])).filter(t => t != null));
+    if (!ts.some(t => Math.abs(((t - P.leaveBy) % 1440 + 1440) % 1440) <= 1 || Math.abs(((t - P.leaveBy) % 1440 + 1440) % 1440 - 1440) <= 1))
+      add('S1', 'free time names the leave-by', `free time until ${clock(r.until)} after ${r.name} doesn't say the day's LEAVE BY ${clock(P.leaveBy)}`); });
   // Free time comes after the day's own first steps (bags left in storage, the hotel check-in), never before them at the
   // airport or the pier (Nov 23: "Free time 1 h 16 min" at the airport, then the ride to the hotel).
   { const fi = P.rows.findIndex(r => r.until != null), hi = P.rows.findIndex(r => /^(Leave your bags in luggage storage|Check in or drop bags)$/.test(r.name || ''));
@@ -24549,4 +24596,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="06990a7b-1796417636";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="e3ee8f35-1796432329";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
