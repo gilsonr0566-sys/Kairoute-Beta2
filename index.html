@@ -2469,7 +2469,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
           const gap = p => Math.max(0, +p.roadGap || 0) / 1000, ga = gap(a), gb = gap(b);
           if (!(ga && gb && d <= WALK_EITHER)) {
             const gw = k => k ? Math.max(2, Math.round(k * 1.3 / speed * 60)) : 0, walkTo = gw(ga) + gw(gb);
-            opts.push(Object.assign({ id: "taxi", kind: "taxi", how: walkTo ? "Walk to the road, then taxi" : "Taxi or car", min: Math.max(r.min, said) + walkTo, km: r.km, steps: walkTo ? [(ga ? "Walk about " + gw(ga) + " min to the nearest road a car can reach" : "") + (ga && gb ? "; " : "") + (gb ? "the taxi stops about " + gw(gb) + " min walk away" : "")] : [], source: said > r.min ? "guide" : (pinned && pinned.road) || r.routed ? "roads" : "estimate" }, walkTo ? { roadWalk: walkTo } : {}));
+            opts.push(Object.assign({ id: "taxi", kind: "taxi", how: walkTo ? E.roadTaxiHow(gw(ga), gw(gb)) : "Taxi or car", min: Math.max(r.min, said) + walkTo, km: r.km, steps: walkTo ? [(ga ? "Walk about " + gw(ga) + " min to the nearest road a car can reach" : "") + (ga && gb ? "; " : "") + (gb ? "the taxi stops about " + gw(gb) + " min walk away" : "")] : [], source: said > r.min ? "guide" : (pinned && pinned.road) || r.routed ? "roads" : "estimate" }, walkTo ? { roadWalk: walkTo } : {}));
           }
         }
         // Nothing else reaches it (two stops far from any road, farther apart than a walk): the walk is offered, on its time.
@@ -2605,6 +2605,18 @@ if (typeof module !== "undefined") module.exports = KEngine;
   E.lastLeave = leg => { const ts = leaveTimesOf(leg); return ts.length ? ts[ts.length - 1] : null; };
   E.nextLeave = (leg, at) => { const nx = leaveTimesOf(leg).find(t => t >= at); return nx == null ? null : nx; };
   E.nextDepAfter = (leg, at) => { const a = leg && leg.ans, nx = leaveTimesOf(leg).find(t => t >= at); return nx == null ? null : nx + ((a && a.access && a.access.min) || 0); };
+  // R-48: why a timetabled ride isn't planned at the time it is needed, in one short sentence (at most 20 words) the
+  // traveler can act on. True in every case (a gap in the times found, hours the search couldn't read, times that stop
+  // earlier in the day, or a timetable with nothing near): no departure is confirmed near that time. A next departure
+  // is named only when the timetable shows one (nx). Never the search's own state ("found so far", "aren't known yet").
+  const LINE_WORD = { train: "train", metro: "metro", tram: "tram", bus: "bus", ferry: "boat", funicular: "funicular" };
+  E.noConfirmWhy = (leg, at, taxi, nx) => { const w = LINE_WORD[leg && leg.kind] || "departure", near = "no " + w + " is confirmed near " + E.clock(at);
+    return taxi ? "Planned by taxi: " + near + (nx != null ? " (the next one known leaves about " + E.clock(nx) + ")" : "") + "."
+      : near[0].toUpperCase() + near.slice(1) + ": check at the station before you go."; };
+  // R-48: a taxi that can't reach the door is named as a taxi first, with the walk where it really is (Dec 7, Richard's
+  // ship day: "Walk to the road, then taxi" on the ride back to the ship read as walking back).
+  E.roadTaxiHow = (wa, wb) => wa && wb ? "Taxi, with a walk of about " + wa + " min to the road and " + wb + " min at the end"
+    : wa ? "Taxi, after a " + wa + "-min walk to the road" : "Taxi, then a " + wb + "-min walk";
   E.legAs = (leg, o, why) => { const out = Object.assign({}, leg, { mode: E.modeOfKind(o.kind), kind: o.kind, how: o.how, min: o.min, steps: o.steps || [], choice: o.id, source: o.source },
       why ? { note: (leg.note ? leg.note + " " : "") + why, swapWhy: why } : {});
     ["ans", "leaveTimes", "transitMode", "parts", "first", "pinned", "slack", "cross", "timetable", "isle"].forEach(k => delete out[k]); if (o.slack) out.slack = o.slack; if (o.ans) out.ans = o.ans; return out; };
@@ -2612,7 +2624,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
   E.rideItem = (leg, extra) => { const o = { t: "ride", mode: leg.mode, kind: leg.kind || (leg.mode === "walk" ? "walk" : "taxi"), min: leg.min, km: Math.round((leg.km || 0) * 100) / 100 };
     if (leg.how && (leg.mode !== "walk" || leg.pierName)) o.how = leg.how; if (leg.options) o.options = leg.options; if (leg.transitMode) o.transitMode = leg.transitMode;
     if (leg.choice) o.choice = leg.choice; if (leg.steps && leg.steps.length) o.steps = leg.steps; if (leg.ans) o.ans = leg.ans; if (leg.note) o.note = leg.note;
-    if (leg.lost) o.lost = leg.lost; if (leg.source) o.source = leg.source; if (leg.guess) o.guess = true; if (leg.slack) o.slack = leg.slack; if (leg.pierName) o.pierName = leg.pierName;
+    if (leg.lost) o.lost = leg.lost; if (leg.noConfirm) o.noConfirm = leg.noConfirm; if (leg.source) o.source = leg.source; if (leg.guess) o.guess = true; if (leg.slack) o.slack = leg.slack; if (leg.pierName) o.pierName = leg.pierName;
     if (leg.isle) o.isle = leg.isle; if (leg.unsure) o.unsure = leg.unsure; if (leg.mine) o.mine = true; if (leg.ownBoat) o.ownBoat = leg.ownBoat; if (leg.kind === "ferry" && leg.pier) o.pier = leg.pier;
     return extra ? Object.assign(o, extra) : o; };
 })(KEngine);
@@ -3955,20 +3967,28 @@ if (typeof module !== "undefined") module.exports = KEngine;
       let leg = ride(prev, p);
       // A timetabled line with no departure near this time (E.runsAt) is never planned on: the taxi instead, said.
       const deadlineRide = !!(p && (p.backToShip || p.deadline));
-      if (!E.runsAt(leg, clock, deadlineRide)) { const t = (leg.options || []).find(o => o.kind === "taxi"), nx = E.nextDepAfter(leg, clock);
+      // R-48 (Dec 7, review of Richard's ship day): the way back to a ship, train or plane is checked at the time the traveler
+      // is told to leave too, not only when the plan's last stop ends. The screens fill the time between with free time and
+      // say "leave by" the latest time (back-by less the ride), so a line known only to run early in the afternoon was
+      // checked at 1:14 pm and shown as "leave by 4:45 pm". It must run near both; the reason names the time that fails.
+      const lateAt = deadlineRide && win.hard && E.fin(win.endBy) && E.fin(leg.min) ? win.endBy - leg.min : null;
+      const atNow = E.runsAt(leg, clock, deadlineRide), atLate = lateAt == null || lateAt <= clock || E.runsAt(leg, lateAt, true);
+      if (!atNow || !atLate) { const clk = clock; clock = !atLate ? lateAt : clock; try {
+        const t = (leg.options || []).find(o => o.kind === "taxi"), nx = E.nextDepAfter(leg, clock);
         // Times known only up to well before it is needed: the search didn't reach that hour, which is not the same as no
         // train (Nov 22 live probe: trains known until 9:53 am, said as "no departure near 3:59 pm"). Said as not known.
         // The same when the helper said its answer is incomplete (hours of the day it couldn't read): a missing hour is
         // not a missing train.
         const last = E.lastLeave(leg), part = !!(leg.ans && leg.ans.partial), short = nx == null && last != null && last < clock - E.DEP_GAP;
         const hole = !part && !short ? E.depGap(leg, clock) : null;
-        if (hole) { const why = "The times found for " + (leg.how || "this line") + " jump from " + E.clock(hole.from) + " to " + E.clock(hole.to) + ", though it otherwise runs about every " + hole.every + " min, so the times in between are likely missing from the timetable, not trains that don't run. To be back in time it would need to leave about " + E.clock(clock) + (t ? ", so this ride is planned by taxi until those times are confirmed." : ": check the times at the station before you go.");
-          leg = t ? E.legAs(leg, t, why) : Object.assign({}, leg, { note: (leg.note ? leg.note + " " : "") + why, noRun: true }); }
-        else if (part && !short) { const why = "The times found so far for " + (leg.how || "this line") + " show none near " + E.clock(clock) + ", but some hours of the day couldn't be read yet" + (t ? ", so this ride is planned by taxi until they are." : ": check another way before you go.");
-          leg = t ? E.legAs(leg, t, why) : Object.assign({}, leg, { note: (leg.note ? leg.note + " " : "") + why, noRun: true }); } else {
-        const why = short ? "The times found so far for " + (leg.how || "this line") + " only reach " + E.clock(last) + "; the times near " + E.clock(clock) + " aren't known yet" + (t ? ", so this ride is planned by taxi until they are." : ": check another way before you go.")
-          : "The timetable found for " + (leg.how || "this line") + " shows no departure near " + E.clock(clock) + ", the time it would need to leave to be back in time" + (nx != null ? " (the next known is about " + E.clock(nx) + ")" : "") + (t ? ", so this ride is planned by taxi." : ": check another way before you go.");
-        leg = t ? E.legAs(leg, t, why) : Object.assign({}, leg, { note: (leg.note ? leg.note + " " : "") + why, noRun: true }); } }
+        // R-48 (Dec 7, Richard's ship day: "Omg, really"): the reason is one short sentence the traveler can act on.
+        // Which hours the search answered is the app's business, not the traveler's: "the times found so far only reach
+        // 9:50 am; the times near 4:18 pm aren't known yet, so this ride is planned by taxi until they are" said the same
+        // thing in 30 words and read as the app giving up. Every case here is the same true fact: no departure is
+        // confirmed near the time. The case is kept on the ride (noConfirm) for the checks.
+        const why = E.noConfirmWhy(leg, clock, !!t, hole || part || short ? null : nx);
+        leg = t ? E.legAs(leg, t, why) : Object.assign({}, leg, { note: (leg.note ? leg.note + " " : "") + why, noRun: true });
+        leg.noConfirm = hole ? "gap" : part ? "partial" : short ? "short" : "none"; } finally { clock = clk; } }
       // On a day with a time to be back, a boat is planned only on a sailing a timetable confirms (E.boatUnsure): else a
       // taxi when the road reaches, else the place across the water isn't planned today, with the reason (never an hour
       // allowed at the pier for a boat that may not come).
@@ -7935,7 +7955,7 @@ function switchRide(key, val, force) {
     // choice would do nothing (and vanish from the menu), so the plan keeps the ride it had and says so.
     // A ride the traveler picks is kept as their choice. If today's plan then doesn't make that ride (the day goes
     // another way round), the choice stays saved for it and the app says so plainly; it is never quietly refused.
-    if (!lost.length && !(used && used.leg.choice === val)) rideNotice = { key, text: used ? `${esc(label(val))} isn't planned for this ride${used.leg.swapWhy ? ": " + esc(used.leg.swapWhy.replace(/\s*,?\s*so this ride is planned by taxi[^.]*\./i, ".")) : "."} The plan uses ${esc(label(used.leg.choice))}. Your choice is saved and used whenever it can be.` : `Saved: ${esc(label(val))} for this ride. Today's plan now goes another way round and doesn't make this ride.` };
+    if (!lost.length && !(used && used.leg.choice === val)) rideNotice = { key, text: used ? `You picked ${esc(label(val))}. ${used.leg.swapWhy ? esc(used.leg.swapWhy) : `The plan uses ${esc(label(used.leg.choice))} for this ride.`}` : `Saved: ${esc(label(val))} for this ride. Today's plan now goes another way round and doesn't make this ride.` };
     else if (lost.length && !force) { back(); const a = choice(val), b = choice(nowId), more = a && b ? a.min - b.min : 0;
       rideNotice = { key, force: val, text: `${esc(label(val))} takes ${a ? dur(a.min) : "longer"}${more > 0 ? `, ${dur(more)} longer than ${esc(label(nowId))}` : ""}. With it, ${esc(lost.join(" and "))} wouldn't fit before ${d.type === "port" ? "the ship" : "the day ends"}, so the plan keeps ${esc(label(nowId))} and every stop.`, forceText: `Take ${label(val)} and leave out ${lost.join(" and ")}` }; }
     else rideNotice = lost.length ? { key, undo: was === undefined ? "" : was, text: `You chose ${esc(label(val))}: ${esc(lost.join(" and "))} ${lost.length > 1 ? "are" : "is"} left out today.` } : null; }
@@ -8007,10 +8027,12 @@ function rideDetail(leg, start, endBy) {
   const note = rideNotice && rideNotice.key === leg.key ? `<span class="ridenote">${rideNotice.text}${rideNotice.undo != null ? ` <button class="linkbtn" data-act="rideundo">Undo</button>` : ""}${rideNotice.force ? ` <button class="linkbtn" data-act="rideforce">${esc(rideNotice.forceText)}</button>` : ""}</span>` : "";
   // One tap per way to go, in the transport colors, each with its time (and fare when the timetable gives one).
   // A time no timetable confirms reads as one ("about"), never as a fact (Richard, Nov 22: a ferry shown at "2 h 4 min").
-  const chip = c => `${esc(c.label)} · ${c.est ? "about " : ""}${dur(c.min)}${c.fare ? " · " + esc(c.fare) : ""}`;
+  const chip = c => `${esc(c.label)} · ${c.est ? "about " : ""}${dur(c.min)}${c.fare ? " · " + esc(c.fare) : ""}${KEngine.fin(c.leaveBy) ? " · leave by " + fmt(c.leaveBy) : ""}`; // R-48: a slower way back says its own leave-by
   const pick = !leg.choices ? "" : leg.choices.length > 1 ? `<div class="ridechips" role="group" aria-label="How to go">${leg.choices.map(c => `<button type="button" class="ridechip k-${c.kind}${c.id === leg.choice ? " on" : ""}" aria-pressed="${c.id === leg.choice}" data-ridekey="${esc(leg.key)}" data-rideval="${esc(c.id)}">${chip(c)}</button>`).join("")}</div>`
     : `<div class="ridechips"><span class="ridechip k-${leg.choices[0].kind} on">${chip(leg.choices[0])}</span></div>`;
-  return `${how || fall ? `<span class="sub ridesub">${how}${fall}</span>` : ""}${rideExtra(leg)}${note}${pick}`;
+  // R-48: one message per ride. When the notice says why the pick isn't planned, the ride's note doesn't say it again.
+  const own = note && leg.swapWhy && leg.note ? Object.assign({}, leg, { note: String(leg.note).replace(leg.swapWhy, "").trim() }) : leg;
+  return `${how || fall ? `<span class="sub ridesub">${how}${fall}</span>` : ""}${rideExtra(own)}${note}${pick}`;
 }
 // One option for each way of going (the Athens airport ride came back as three metro rows): the quickest of each
 // mode, or one with fewer changes that is at most 10 min slower, or the one the traveler chose.
@@ -21355,6 +21377,21 @@ function rules(text, info = {}) {
   // A tender day goes back by tender too (Nov 24, outside test round 7b a14 idx 2: "Taxi or car 27 min ... Back at the
   // ship" after a day that began "Tender ashore"): the day's end names the tender, never a ride straight to the ship.
   if (/\nS\nTender ashore\b/.test(raw)) { const e = P.rows.filter(r => r.key === 'E').pop(); if (e && !/tender/i.test(e.name + ' ' + (e.notes || []).join(' '))) add('S1', 'tender both ways', `the day starts by tender but ends "${e.name}"`); }
+  // R-48 (Dec 7, Richard's ship day, "Omg, really"): a ride says one plain reason the traveler can act on, never the
+  // search's own state ("the times found so far only reach 9:50 am ... aren't known yet ... until they are") or a second
+  // box that says it again ("isn't planned for this ride ... saved and used whenever it can be"); and on the way back to a
+  // ship, train or plane it offers no way that, leaving at the LEAVE BY, lands after the back-by (a 1 h 53 min train
+  // beside the 1 h 7 min taxi, tapped, then refused).
+  { const SAYS = /found so far|aren't known yet|until they are|couldn't be read yet|isn't planned for this ride|saved and used whenever|likely missing from the timetable/i;
+    P.rides.forEach(r => { const m = SAYS.exec(r.notes.join(' ')); if (m) add('S2', 'ride says one plain reason', `${r.head}: "${m[0]}"`); });
+    const e = P.rows.filter(r => r.key === 'E').pop(), last = P.rides[P.rides.length - 1], by = P.backBy;
+    // Timed from when the plan leaves for it (as the app's own offer is), so a way a little slower than the one planned,
+    // still in time, stays a fair choice.
+    const lv = last && last.from && last.from !== e && last.from.leave != null ? last.from.leave : null;
+    if (lv != null && by != null && e) last.choices.forEach(c => { if (lv + c.min > by + 1) add('S2', 'only ways back in time offered', `${c.txt}: leaving at ${clock(lv)} it lands at ${clock(lv + c.min)}, after the back-by ${clock(by)}`); });
+    // A way back slower than the LEAVE BY allows names its own leave-by, and that one lands in time.
+    if (P.leaveBy != null && by != null && e && last) last.choices.forEach(c => { if (P.leaveBy + c.min <= by + 1) return; const m = /leave by (\d{1,2}:\d\d\s*[ap]m)/i.exec(c.txt), own = m ? T(m[1]) : null;
+      if (own == null || own + c.min > by + 1) add('S1', 'every way back says its leave-by', `${c.txt}: leaving at the LEAVE BY ${clock(P.leaveBy)} it lands at ${clock(P.leaveBy + c.min)}, after the back-by ${clock(by)}, and it names ${own == null ? 'no leave-by of its own' : 'a leave-by that is too late'}`); }); }
   if (P.leaveBy != null) { const m = KScreenAdvice.exec(raw); if (m) add('S2', 'one time to head back', `"${m[0].trim()}" beside the plan's own LEAVE BY ${clock(P.leaveBy)}`); }
   // "Which airport" with only terminals of one airport to choose from is a terminal question (tester round 7a).
   { const m = /Which airport [^?]*\? There is more than one here \(([^)]*)\)/.exec(raw);
@@ -24536,9 +24573,18 @@ if (typeof window !== "undefined" && window.ENGINE2 && window.KEngine) (function
           leg.key = E.pairKey(x.pairFrom || x.from, x.pairTo || x.to); leg.choice = x.choice;
           // On the way back to the ship, train or plane, a way that would arrive after the time to be back is not offered
           // (stop-card review, Nov 22: slower ways to the ship were still offered beside the one planned).
+          // R-48: the page's own day window has no "hard" flag (only the engine's has), so this check never ran and a ride
+          // that would land after the time to be back stayed on offer (Dec 7, Naples: a 1 h 53 min train beside a 1 h 7 min
+          // taxi, tapped, then refused). The day's type says it, as in the engine.
+          const hardDay = !!(w.hard || KEngine.hardEnd(d.type));
           const nx = ep.items[k + 1], leave = nx && nx.t === "end" && KEngine.fin(nx.at) ? nx.at - (x.min || 0) : null;
-          const inTime = o => !(w.hard && leave != null && KEngine.fin(ep.endBy) && o.id !== x.choice && leave + o.min > ep.endBy);
-          leg.choices = x.options.filter(inTime).map(o => Object.assign({ id: o.id, label: o.how, min: o.min, kind: UIKIND[o.kind] || "car" }, o.kind !== "walk" && o.source !== "timetable" ? { est: true } : {})); // est: no timetable confirms its time
+          const inTime = o => !(hardDay && leave != null && KEngine.fin(ep.endBy) && o.id !== x.choice && leave + o.min > ep.endBy);
+          // R-48 (Dec 7, AI read of Richard's trips: a 2 h 30 min train listed under "leave by 5:56 pm", which was the taxi's
+          // time): on the way back, a slower way still on offer says its own leave-by, so no time on the card is one it can't keep.
+          // Said on the planned way too when it is not the quickest, so a chip reads the same before and after a tap (R-28).
+          const quick = Math.min(...x.options.filter(inTime).map(o => o.min).filter(KEngine.fin));
+          const ownBy = o => hardDay && leave != null && KEngine.fin(ep.endBy) && KEngine.fin(quick) && o.min > quick ? { leaveBy: ep.endBy - o.min } : {};
+          leg.choices = x.options.filter(inTime).map(o => Object.assign({ id: o.id, label: o.how, min: o.min, kind: UIKIND[o.kind] || "car" }, o.kind !== "walk" && o.source !== "timetable" ? { est: true } : {}, ownBy(o))); // est: no timetable confirms its time
         }
         items.push({ type: "travel", leg, time: (items.length ? items[items.length - 1].time + (items[items.length - 1].dur || 0) : ep.start) }); return;
       }
@@ -24594,4 +24640,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="de357d69-1796481084";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="be196f43-1796686311";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
