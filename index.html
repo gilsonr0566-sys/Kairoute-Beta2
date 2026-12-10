@@ -2339,7 +2339,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
     const nearestPier = (p, km) => { let best = null, bd = Infinity; for (const q of pierList) { const d = E.hav(p, q); if (d < bd || (d === bd && best && String(q.name) < String(best.name))) { best = q; bd = d; } } return best && bd <= km ? { q: best, d: bd } : null; };
     const plainPt = p => ({ lat: p.lat, lng: p.lng });
     const groundOf = (g, pierName, toPier, to) => Object.assign({ mode: g.mode, kind: g.kind, how: g.how + (toPier ? " to the ferry at " : " from the ferry at ") + pierName, min: g.min, km: g.km || 0, pierName, steps: g.steps || [] },
-      g.transitMode ? { transitMode: g.transitMode } : {}, g.slack ? { slack: g.slack } : {}, g.ans ? { ans: g.ans } : {}, to ? { to } : {});
+      g.transitMode ? { transitMode: g.transitMode } : {}, g.slack ? { slack: g.slack } : {}, g.ans ? { ans: g.ans } : {}, g.source ? { source: g.source } : {}, to ? { to } : {}); // (R-50: where its time comes from goes with it)
     function pierLeg(a, b, boatEnd) {
       const land = boatEnd === b ? a : b; if (!pierList.length || !land || land.viaLift || boatEnd.viaLift) return null;
       // The pier the guide names, matched on its own words with the words for a harbor taken as one ("the old harbor" is the
@@ -2440,7 +2440,8 @@ if (typeof module !== "undefined") module.exports = KEngine;
         // On foot: any ride up to 4 km may be walked.
         const onFoot = pinned && pinned.mode === "walk" ? Math.round(pinned.min) : Math.max(2, Math.round(Math.max(d * 1.3, rFoot ? rFoot.km : 0) / speed * 60) + hill);
         // The walk as an option: with its climb said, when the hill adds 3 min or more.
-        const walkOpt = () => Object.assign({ id: "walk", kind: "walk", how: "Walk", min: onFoot, km: rFoot ? Math.max(d * 1.3, rFoot.km) : d * 1.3, steps: hill >= 3 && !(pinned && pinned.mode === "walk") ? [(climb && climb.up >= 10 ? "Uphill: " + (climb.ends ? "at least " : "about ") + Math.round(climb.up / 10) * 10 + " m of climb" : "A steep way down") + ", " + hill + " min more than a flat walk"] : [] }, hill ? { hill } : {});
+        // R-50: timed on a street route (asked, measured and shipped, or the places file's own) or only from the distance.
+        const walkOpt = () => Object.assign({ id: "walk", kind: "walk", how: "Walk", source: rFoot || (pinned && pinned.mode === "walk") ? "map" : "estimate", min: onFoot, km: rFoot ? Math.max(d * 1.3, rFoot.km) : d * 1.3, steps: hill >= 3 && !(pinned && pinned.mode === "walk") ? [(climb && climb.up >= 10 ? "Uphill: " + (climb.ends ? "at least " : "about ") + Math.round(climb.up / 10) * 10 + " m of climb" : "A steep way down") + ", " + hill + " min more than a flat walk"] : [] }, hill ? { hill } : {});
         if (dw <= WALK_EITHER || (pinned && pinned.mode === "walk")) opts.push(walkOpt());
         // Public transport: the timetable's answers, one per kind; a line mapped on OpenStreetMap for a kind they don't
         // have (a stop within a short walk of each end). On a walk short enough, only when it is quicker than walking.
@@ -8066,7 +8067,9 @@ function rideExtra(leg) {
   const note = said ? `<span class="sub ridesub ridenoteguide">${esc(said)}</span>` : "";
   const wait = leg.asking && leg.askingLines ? `<span class="sub ridesub ridewait">${leg.asking === "offline" ? "With no signal, timetables for this ride can't be looked up: other ways to go may not be shown." : leg.asking === "unreached" ? "Kairoute can't reach its ride lookup right now: other ways to go may not be shown. Check before you set out." : "Timetables for this ride haven't come in yet: more ways to go may appear. The day updates on its own."}</span>`
     : leg.asking ? `<span class="sub ridesub ridewait">${leg.asking === "offline" ? "With no signal, trains, buses and boats for this ride can't be looked up, so for now it's planned by road. The day updates when you're back online." : leg.asking === "unreached" ? "Kairoute can't reach its ride lookup right now, so trains, buses and boats for this ride aren't known and it's planned by road. Check other ways to go before you set out." : "Trains, buses and boats for this ride haven't come in yet, so for now it's planned by road. The day updates on its own when they do."}</span>` : "";
-  return steps + lost + note + wait;
+  // R-50: said once a day, on the first walk timed only from the distance (no street route can come in now).
+  const walkEst = leg.walkEst ? rideOnce("Walk times are worked out from the distance for now: the street map can't be reached, so hills and detours may add time.") : "";
+  return steps + lost + note + wait + (walkEst ? `<span class="sub ridesub ridewait">${esc(walkEst)}</span>` : "");
 }
 // The same general line under every ride ("By road, with time for traffic.") is said once a day, on the first ride
 // it applies to (UI check, Nov 20: it repeated under every taxi of the day). renderPlan starts each day afresh.
@@ -14133,7 +14136,7 @@ async function fetchRoutes(legs, then) {
 // take is asked for once, and when its real route is longer the plans are made again with it (the engine never makes a
 // ride shorter than the guess). routeTimeOf(a, b) gives { foot: { km, up, down }, car: { km, min } } as known so far
 // (up, down: the metres a walk climbs and drops, from the helper's height reading; null when it has none).
-const rtMem = new Map(), rtAsked = new Set(); let rtQueue = [], rtBusy = false, rtVer = 0; // rtVer: bumped when a known route is replaced (same count, new values)
+const rtMem = new Map(), rtAsked = new Set(); let rtQueue = [], rtBusy = false, rtVer = 0, rtUnreached = false; // rtVer: bumped when a known route is replaced (same count, new values)
 const rtKey = (m, a, b) => m + ":" + (+a.lat).toFixed(4) + "," + (+a.lng).toFixed(4) + ">" + (+b.lat).toFixed(4) + "," + (+b.lng).toFixed(4);
 // R-50: the routes measured at build time (tools/routes/pack.cjs, shipped as ROUTEPACK) are known from the start, so a ride
 // planned before the helper answers, or while it is out of reach, is timed from its real route, never the straight line
@@ -14149,6 +14152,8 @@ function routeKnown() { if (rtKnownMemo && rtKnownMemo.n === rtMem.size && rtKno
   for (const [k, v] of rtMem) { const m = /^(foot|car):(-?[\d.]+),(-?[\d.]+)>(-?[\d.]+),(-?[\d.]+)$/.exec(k); if (!m || !v || !KEngine.fin(v.km)) continue; const pk = m.slice(2).join(",");
     const r = by.get(pk) || { a: { lat: +m[2], lng: +m[3] }, b: { lat: +m[4], lng: +m[5] }, car: null, foot: null }; r[m[1]] = v; by.set(pk, r); }
   const list = [...by.values()]; rtKnownMemo = { n: rtMem.size, v: rtVer, list }; return list; }
+// R-50: no street route can come in now (no signal, no helper, or the helper did not answer the last time it was asked).
+function routesUnreachable() { return !freeAI || (typeof navigator !== "undefined" && navigator.onLine === false) || rtUnreached; }
 function routeTimeOf(a, b) { const f = rtMem.get(rtKey("foot", a, b)), c = rtMem.get(rtKey("car", a, b)); return f || c ? { foot: f || null, car: c || null } : null; }
 async function askRouteTimes(pairs) {
   for (const [m, a, b] of pairs) { const k = rtKey(m, a, b); if (rtAsked.has(k) || rtMem.has(k)) continue; rtAsked.add(k);
@@ -14159,9 +14164,9 @@ async function askRouteTimes(pairs) {
   rtBusy = true; let got = 0;
   try { while (rtQueue.length) { const part = rtQueue.splice(0, 20);
       const r = await fetch(freeAI.url + "/route", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ legs: part.map(([m, a, b]) => ({ m: m === "car" ? "car" : "foot", a: [+a.lng, +a.lat], b: [+b.lng, +b.lat] })) }) });
-      if (!r.ok) break; const j = await r.json();
+      if (!r.ok) { rtUnreached = true; break; } rtUnreached = false; const j = await r.json();
       part.forEach(([m, a, b, k], i) => { const rt = (j.routes || [])[i]; if (rt && KEngine.fin(rt.km) && KEngine.fin(rt.min)) { const v = { km: +rt.km, min: +rt.min }; if (m !== "car") { v.up = KEngine.fin(rt.up) ? +rt.up : null; v.down = KEngine.fin(rt.down) ? +rt.down : null; } rtMem.set(k, v); rtVer++; kv.set("rt:" + k, v); got++; } }); } }
-  catch (e) {} finally { rtBusy = false; }
+  catch (e) { rtUnreached = true; } finally { rtBusy = false; }
   if (got) transitShow();
 }
 if (typeof window !== "undefined") { window.__kairouteRouteTimes = () => [...rtMem.entries()]; window.__kairouteRouteTimeSet = (m, a, b, v) => { rtMem.set(rtKey(m, a, b), v); rtVer++; nearGen++; }; }
@@ -24649,6 +24654,8 @@ if (typeof window !== "undefined" && window.ENGINE2 && window.KEngine) (function
         // One ride record from the engine (part 1): its kind sets the icon and the line on the map, its label names what
         // it is, its steps say how to make it, the guide's words are a note beside it.
         const leg = { mode: MODE[x.mode] || "ride", kind: UIKIND[x.kind] || (x.mode === "walk" ? "walk" : "car"), how: x.how || (x.mode === "walk" ? "Walk" : "Taxi or car"), km: x.km || 0, min: x.min || 0 };
+        // R-50: a walk timed only from the distance while no street route can come (no signal, the helper out of reach) says so.
+        if (x.mode === "walk" && x.source === "estimate" && x.min >= 5 && typeof routesUnreachable === "function" && routesUnreachable()) leg.walkEst = true;
         if (x.pierName) leg.pier = x.pierName; if (x.from) leg.from = x.from; if (x.to) leg.to = x.to; if (x.options) leg.options = x.options;
         if (x.ans) leg.transit = x.ans; if (x.steps) leg.steps = x.steps; if (x.note) leg.note = x.note; if (x.lost) leg.lost = x.lost; if (x.slack) leg.slack = x.slack; if (x.swapWhy) leg.swapWhy = x.swapWhy; if (x.ownBoat) leg.ownBoat = x.ownBoat;
         // R-18: a ride by road because no lines have come in yet (the lookup not answered, the helper busy, no signal) says so.
@@ -24733,4 +24740,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="9693328c-1796923698";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="3550523f-1796930724";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
