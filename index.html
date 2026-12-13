@@ -141,8 +141,8 @@ main .wrap { padding-block: 20px 64px; display: grid; gap: 18px; }
 .offlog .offin { color: var(--muted); font-size: 0.85rem; white-space: nowrap; } .offlog .offclear { margin: 4px 0 12px; }
 .schedline { display: flex; align-items: center; gap: 12px; margin: 22px 0 6px; font-weight: 700; font-size: .85rem; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .schedline::before, .schedline::after { content: ""; flex: 1; border-top: 2px solid var(--line, #ccc); }
-.site .cdet .fitways { margin-top: 8px; } .site .cdet .fitslot { visibility: hidden; } /* an open card keeps the button's room when its sight stops or starts fitting (Nov 28 live: an open card grew 53 px after a tick above it) */
-.site.nofitcard .cdet [data-act="fitask"] { margin-top: 8px; } /* the "Ways to fit it in" button only, never the badge (it made a card grow 8 px when its check came back) */
+.cdet .fitways { margin-top: 8px; } .cdet .fitslot { visibility: hidden; } /* an open card keeps the button's room when its sight stops or starts fitting (Nov 28 live: an open card grew 53 px after a tick above it) */
+.cdet [data-act="fitask"] { margin-top: 8px; } /* the "Ways to fit it in" button only, never the badge (it made a card grow 8 px when its check came back) */
 /* Sights list (Nov 16): three-line cards that open on tap, pinned time-left bar, folded picks */
 .site .nrow { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; min-width: 0; } /* top-aligned: a status that wraps differently never moves the name's line (Nov 28 live: rows 53 -> 50 px) */
 .site .nrow .name { min-width: 0; overflow-wrap: anywhere; }
@@ -159,12 +159,23 @@ main .wrap { padding-block: 20px 64px; display: grid; gap: 18px; }
 button.tag.fitbadge { cursor: pointer; font: inherit; font-size: 0.74rem; font-weight: 700; }
 .site .l2 { color: var(--muted); font-size: 0.86rem; }
 .site .cdet { display: none; gap: 6px; margin-top: 4px; }
-.site.open .cdet { display: grid; }
+/* A card's details open in a panel over the bottom of the screen, never inside the list (R-28, Dec 12). */
+.cardsheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; max-height: 42vh; overflow-y: auto; background: var(--card); border-top: 2px solid var(--ink); box-shadow: 0 -6px 24px rgba(0,0,0,.18); padding: 10px 16px calc(14px + env(safe-area-inset-bottom)); display: grid; gap: 8px; }
+.cardsheet .cshead { display: flex; justify-content: space-between; align-items: center; gap: 10px; position: sticky; top: -10px; background: var(--card); padding-top: 4px; }
+.cardsheet .cdet { display: grid; margin-top: 0; }
+@media (min-width: 900px) { .cardsheet { left: auto; right: 16px; bottom: 16px; width: min(440px, 40vw); max-height: 60vh; border: 2px solid var(--ink); border-radius: 12px; } }
 .site.open { border-color: var(--ink); }
-.site.nofitcard .cdet .sum { -webkit-line-clamp: unset; display: block; }
+.cardsheet .cdet .sum { -webkit-line-clamp: unset; display: block; }
 .tag.int.mine { background: var(--route-soft); color: var(--route); border-color: transparent; }
 .pickbar { position: sticky; top: var(--pinh, var(--toph, 0px)); z-index: 4; background: var(--paper); padding: 8px 0 10px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
-.pickbar .pbrow { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: .92rem; }
+/* One line, whatever it says (R-28, Dec 12): a count that wrapped to a second line after a tick made this pinned bar
+   30 px taller and pushed the whole list down. The count gives way (its end fades to "…"), the time left never does. */
+.pickbar .pbrow { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: nowrap; font-size: .92rem; min-width: 0; }
+.pickbar .pbrow .count { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pickbar .pbrow .pbleft { flex: none; white-space: nowrap; }
+/* What the list says about what still fits changes with every tick: it keeps room for three lines so the list under it
+   stays put (R-28, Dec 12: "Your day is full" after a tick pulled every card below up 21 px). */
+.lede.fitsay { min-height: 4.2em; }
 .pickbar .pbleft { font-weight: 700; color: var(--route); }
 .picksfold .anchorlist { display: none; margin-top: 10px; }
 .picksfold.open .anchorlist { display: grid; }
@@ -240,7 +251,7 @@ input[type=text], input[type=date], input[type=time], input[type=number], select
 .site input { width: 22px; height: 22px; accent-color: var(--route); margin: 2px 0 0; }
 .site .body { display: grid; gap: 4px; min-width: 0; align-content: start; }
 .site .name { font-weight: 700; font-family: var(--font-display); font-size: 1.05rem; }
-.site .sum { color: var(--muted); font-size: 0.92rem; }
+.site .sum, .cardsheet .sum { color: var(--muted); font-size: 0.92rem; }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; align-items: flex-start; }
 .tag { font-size: 0.74rem; font-weight: 700; padding: 2px 8px; border-radius: 4px; background: var(--paper); border: 1px solid var(--line); color: var(--muted); letter-spacing: 0.02em; }
 .tag.must { background: var(--must-soft); color: var(--must); border-color: transparent; }
@@ -1276,6 +1287,12 @@ html.appview .headacts .mainbtn { min-height: 44px; padding: 8px 18px; font-size
   .mainbtn .tb-long { display: none; }
   .mainbtn .tb-short { display: inline; }
   .pagehead .headacts:has(> .mainbtn:only-child) { flex: none; } /* the countdown keeps the rest of the line */
+  /* With a countdown, the title has the whole first line and the countdown and buttons the second, so the title never
+     wraps by how wide the countdown's time is (R-28, Dec 12 gate: "4:10 pm" -> "4:15 pm" after a pick wrapped the title
+     one line less and moved the whole page up 50 px on a phone). */
+  .pagehead:has(> .cdchip) { flex-wrap: wrap; row-gap: 6px; }
+  .pagehead:has(> .cdchip) > div:first-child { flex: 1 0 100%; }
+  .pagehead:has(> .cdchip) > .cdchip { margin-right: auto; }
 }
 /* Day plan's More menu: grouped */
 .menugroup { padding: 8px 12px 2px; font-size: .72rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
@@ -12478,7 +12495,7 @@ function render() {
   // Choose sights redrawn on the same visit by anything (a plan or fit answer arriving, the clock): the card last
   // ticked, else the first card in view, stays where it was on screen (R-28; Nov 24 gate, Vienna: a badge above grew
   // to two lines 1-2 s after a tick and pushed the ticked card down 12 px).
-  if (paneMemo.key !== pkey) { spotRef = null; heldOpen.clear(); } // the card kept in place belongs to one visit of one day (Nov 28: a card ticked on day 4 was "kept" on day 5)
+  if (paneMemo.key !== pkey) { spotRef = null; openCard = null; } // the card kept in place belongs to one visit of one day (Nov 28: a card ticked on day 4 was "kept" on day 5)
   const spot = view === "sites" && paneMemo.key === pkey ? viewSpot() : null;
   // Every other screen: what the traveler last touched stays where it was (R-28).
   // The Trip page is one screen whichever day is open in it.
@@ -12489,6 +12506,7 @@ function render() {
   if (movedNote && movedAt && movedAt !== pkey) movedNote = ""; movedAt = movedNote ? pkey : "";
   if (view !== "trip") tripNote = false;
   renderView();
+  if (view === "sites") cardSheet(); // the open card's details panel, drawn again with the card
   if (holdRoom.key === hkey) placeHoldRoom();
   if (sideMin) { const sd = document.querySelector("#view .sitesside"); if (sd) sd.style.minHeight = sideMin + "px";
     // Side panel above the list (upright tablet): it doesn't grow either, so a note appearing there ("moved here", a
@@ -13123,6 +13141,7 @@ function basicsCard(city) {
 const todayISO = d => { if (d) return zoneNow(dayZone(d).tz).date; const n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0") + "-" + String(n.getDate()).padStart(2, "0"); };
 function countdownCard(d, plan) { return alarmCard(d, plan); }
 function tickCountdown() { alarmTick(); }
+if (typeof window !== "undefined") window.__kairouteTick = () => tickCountdown(); // R-28 check: a tick that changes nothing changes nothing on screen
 function stopCountdownIfAny() { if (cdTimer) { clearInterval(cdTimer); cdTimer = null; } }
 function startCountdown() {
   if (cdTimer) { clearInterval(cdTimer); cdTimer = null; }
@@ -13607,7 +13626,7 @@ const cardLabels = (s, city, mine) => { const my = (mine || myTags()), hit = sit
 // A truly famous sight (must-see, World Heritage, or among the city's best known by the sources) always stays in
 // the main list, whatever the traveler's interests.
 function famousTrue(s, city) { if (s.mustSee || s.unesco) return true; const f = [...((city && city.sites) || [])].map(x => x.fame || 0).sort((a, b) => b - a), bar = Math.max(25, 0.3 * (f[4] || f[f.length - 1] || 0)); return (s.fame || 0) >= bar; }
-let openCard = null, heldOpen = new Set(), picksOpen = true; // the traveler's own sights show first, open (outside review, Nov 20)
+let openCard = null; // the traveler's own sights show first, always open (outside review, Nov 20; R-28 Dec 12: folding them away pulled the whole list up)
 // One card per sight, collapsed to three lines: tick, name and what it does to the day; time, price and how far;
 // interest labels. A tap opens the rest (one card at a time).
 // One time to head back (R-03, Nov 24 outside test: "Leave Rome by mid-afternoon" above a plan leaving St Peter's at
@@ -13670,7 +13689,7 @@ function siteCard(s, d, plan, nr) {
       ${P().access !== "none" && txt(s.access) ? `<p class="travelnote"><b>Access:</b> ${esc(s.access)}</p>` : ""}
       ${srcNote(s)}${fs === false ? `<button type="button" class="btn ghost small fitways" data-act="fitask" data-id="${esc(s.id)}">Ways to fit it in</button>` : !on ? `<span class="btn ghost small fitways fitslot" aria-hidden="true">Ways to fit it in</span>` : ""}
     </div>`;
-  const open = openCard === s.id || heldOpen.has(s.id) ? " open" : ""; // a card kept open so the one tapped below it stays put stays open on later redraws too (R-28, Dec 1)
+  const open = openCard === s.id ? " open" : ""; // its details are in the panel (cardSheet)
   // A card keeps its rows whatever the plan says (R-28, Nov 28 live check: ticking one sight put "Planned Thu" on two
   // cards above it as a new row, 28 px each, and the list under the finger moved).
   if (seen && !on) l3x.push(seen);
@@ -13683,18 +13702,25 @@ function siteCard(s, d, plan, nr) {
     <div class="body">${head}${on && seen ? `<div class="tags">${seen}</div>` : ""}${det}</div>
   </label>`;
 }
-// Tapping a card (anywhere but its tick box or a button) opens it and closes the one open before.
+// Tapping a card (anywhere but its tick box or a button) shows what it says in full, in a panel over the bottom of the
+// screen; tapping it again, or Close, puts the panel away. The list itself never opens up under the finger: a card
+// that opened in place pushed every card below it down 200-330 px (R-28, Dec 12 finger-tap check, layout shift 0.37
+// on a phone after the tick-bar fixes), and keeping a card open above the one tapped needed a page of its own rules.
 function toggleCard(el) {
-  const id = el.dataset.card, was = el.classList.contains("open"), keep = cardSpotOf(id, true); // the tapped card stays under the finger
-  spotRef = id; // and later redraws keep this card, the one last touched, in place, not a card ticked before it (R-28, Dec 1 live upright: 302 px)
-  const prev = [...document.querySelectorAll("#view .site.open")]; prev.forEach(x => x.classList.remove("open"));
-  if (!was) el.classList.add("open"); openCard = was ? null : id; prev.forEach(x => heldOpen.delete(x.dataset.card)); heldOpen.delete(id);
-  // A card above it closing would otherwise pull it up (Nov 23 feel check: 270 px). Near the top of the list there is
-  // no room to scroll back up to make up for it: then the card open before stays open, and nothing moves (Nov 27, Kotor
-  // on a tablet: 37 px).
-  // A redraw then keeps it open as well (Dec 1 live tablet: the redraw a moment later closed it, and the card tapped
-  // went up 111 px with no room above to make up for it).
-  if (Math.abs(keep()) > 2) { prev.forEach(x => { if (x !== el) { x.classList.add("open"); heldOpen.add(x.dataset.card); } }); keep(); }
+  const id = el.dataset.card, was = openCard === id;
+  spotRef = id; // later redraws keep this card, the one last touched, in place (R-28, Dec 1 live upright: 302 px)
+  document.querySelectorAll("#view .site.open").forEach(x => x.classList.remove("open"));
+  openCard = was ? null : id; if (!was) el.classList.add("open"); cardSheet();
+}
+// The panel shows the open card's own details, moved out of the card (never a copy: one control, one place).
+function cardSheet() {
+  const old = document.getElementById("cardSheet"); if (old) old.remove();
+  const c = openCard && view === "sites" ? document.querySelector(`#view .site[data-card="${CSS.escape(openCard)}"]`) : null, det = c && c.querySelector(".cdet");
+  if (!det) return;
+  const nm = (c.querySelector(".name") || {}).textContent || "";
+  const sh = document.createElement("div"); sh.id = "cardSheet"; sh.className = "cardsheet"; sh.setAttribute("role", "dialog"); sh.setAttribute("aria-label", nm);
+  sh.innerHTML = `<div class="cshead"><b>${esc(nm)}</b><button type="button" class="btn ghost small" data-act="cardclose">Close</button></div>`;
+  sh.appendChild(det); (document.getElementById("view") || document.body).appendChild(sh);
 }
 // Keeps what's on screen in place across a redraw: the first card in view stays where it was.
 const cardShown = x => !!(x && x.offsetParent && !x.closest("details:not([open]), .picksfold:not(.open) .anchorlist, .sorthold")); // closed folds still lay out in Chrome; so does the list held back while it is sorted (R-28, Nov 28: a held card was kept "in place", and the shown ones flew off)
@@ -13968,11 +13994,11 @@ function renderSites(d) {
   ${city.ai ? `<p class="ai-note">This guide was written by an earlier AI guide. Every place is on the map, but its descriptions are not confirmed, and the hours, tickets and prices it gave are left out because no source backs them. Check before you go.</p>` : city.builtin ? `<p class="ai-note">Kairoute guide. Hours and prices are typical: check before you go.</p>` : ""}${city.sites.some(x => x.srcOnly) ? `<p class="ai-note">More sights come from checked sources (Wikidata, Wikipedia, heritage registers); their short descriptions are from Wikivoyage (CC BY-SA). Each one's full story is written when you add it to a day.</p>` : ""}
   </div><div class="sitesmain pane" data-pane="sites">
   ${bumpedNote(d)}${pickbar}
-  ${picked.length ? `<div class="picksfold${picksOpen ? " open" : ""}"><button type="button" class="foldrow" data-act="picksfold" aria-expanded="${picksOpen}"><span>Your sights (${picked.filter(on).length})</span><span class="foldhint">${picksOpen ? "Hide" : "Show"}</span></button>
+  ${picked.length ? `<div class="picksfold open"><p class="listlbl secttl">Your sights (${picked.filter(on).length})</p>
   <div class="sitelist anchorlist">${picked.map(s => siteCard(s, d, plan, near)).join("")}</div></div>` : ""}
   ${holding ? `<p class="lede small sortwait" role="status">Checking which sights fit your day…</p><div class="sorthold" aria-hidden="true">` : ""}
   ${plan && plan.error ? `<p class="listlbl secttl">Sights (${mustL.length + fitL.length})</p><p class="lede small">Today isn't planned yet, so I can't say what fits: ${esc(plan.error.replace(/^We couldn't/, "I couldn't").split(/(?<=\.)\s/)[0])} Your picks are kept for when it is.</p>` : `<p class="listlbl secttl">Still fits today (${mustL.length + fitL.length})${picked.length ? "" : leftTxt}</p>`}
-  ${plan && plan.error ? "" : mustL.length || fitL.length ? `<p class="lede small">${st ? `Nearest ${esc(st.name)} first. ` : ""}Each one fits as your day stands; the time is how much later you'd finish.</p>` : `<p class="lede small">${farL.length ? `No other sight in town fits as your day stands, but ${farL.length === 1 ? "the trip out of town below does" : `the ${farL.length} trips out of town below do`}.` : noneLeft(F, wontL, moreL, schedL, city)}</p>`}
+  ${plan && plan.error ? "" : mustL.length || fitL.length ? `<p class="lede small fitsay">${st ? `Nearest ${esc(st.name)} first. ` : ""}Each one fits as your day stands; the time is how much later you'd finish.</p>` : `<p class="lede small fitsay">${farL.length ? `No other sight in town fits as your day stands, but ${farL.length === 1 ? "the trip out of town below does" : `the ${farL.length} trips out of town below do`}.` : noneLeft(F, wontL, moreL, schedL, city)}</p>`}
   ${mustL.length ? `<div class="sitelist mustlist">${mustL.map(s => siteCard(s, d, plan, near)).join("")}</div>` : ""}
   ${fitL.length ? `<div class="sitelist fitlist">${fitL.map(s => siteCard(s, d, plan, near)).join("")}</div>` : ""}
   ${moreL.length ? `<details class="more nearby"><summary>More nearby (${moreL.length})</summary><p class="lede small" style="margin:8px 0">${my.size ? "Sights outside your interests, and" : "Quick stops:"} small stops your route adds when it passes them. Tick one to plan it.</p>
@@ -13994,7 +14020,7 @@ function renderSites(d) {
 function noneLeft(F, wontL, moreL, schedL, city) {
   const why = wontL.length ? ` See "Doesn't fit today" for what would make room.` : "";
   if (!wontL.length && !moreL.length && !schedL.length) return `Every sight in your guide for ${esc(city.city)} is on today's plan.`;
-  return (F && F.left >= 30 ? `${dur(F.left)} is left, but no other sight fits as your day stands.` : `Your day is full.`) + why;
+  return (F && F.left >= 30 ? `No other sight fits as your day stands.` : `Your day is full.`) + why; // the time left is in the bar above; said here too, the line changed length with every tick (R-28)
 }
 function mapSVG(plan) {
   const ll = plan.items.filter(it => it.place).map(it => it.place);
@@ -15067,11 +15093,10 @@ function readForm() {
 function edited() { trip.sample = false; }
 // Open a trip on today's day when the trip is under way.
 function jumpToToday(t) { const i = t.days.findIndex(x => isToday(x)); if (i >= 0) t.active = i; }
-// Sights list: "Your picks" opens and folds in place; a tap on a card opens it (one at a time), the tick box picks.
+// Sights list: a tap on a card opens it (one at a time), the tick box picks.
 document.addEventListener("click", e => {
-  if (e.target.closest && e.target.closest('[data-act="sortagain"]')) { pickFrozen = null; render(); toTop(); e.stopImmediatePropagation(); return; } // the one tap that re-sorts the list
-  const b = e.target.closest && e.target.closest('[data-act="picksfold"]');
-  if (b) { picksOpen = !picksOpen; const f = b.closest(".picksfold"); if (f) { f.classList.toggle("open", picksOpen); b.setAttribute("aria-expanded", String(picksOpen)); const h = b.querySelector(".foldhint"); if (h) h.textContent = picksOpen ? "Hide" : "Show"; } e.stopImmediatePropagation(); return; }
+  if (e.target.closest && e.target.closest('[data-act="sortagain"]')) { pickFrozen = null; render(); toTop(); e.stopImmediatePropagation(); return; }
+  if (e.target.closest && e.target.closest('[data-act="cardclose"]')) { openCard = null; document.querySelectorAll("#view .site.open").forEach(x => x.classList.remove("open")); cardSheet(); e.stopImmediatePropagation(); return; } // the one tap that re-sorts the list
   const c = e.target.closest && e.target.closest("#view .site[data-card]");
   if (!c || e.target.closest("input, button, a, select, .partpick")) return;
   e.preventDefault(); toggleCard(c);
@@ -16538,15 +16563,18 @@ if (typeof window !== "undefined") window.__kairouteEnName = (n, cat, sl, local)
 // unticking or another day (the ship's 45-minute safety margin is never touched). Every check uses the real
 // day plan (route, meals, opening hours), the same one the time meter and the Day plan show.
 let fitState = null;
-function fitTrial(d, sel, t, fast) {
+function fitTrial(d, sel, t, fast, meterOnly) {
+  // meterOnly: only the time meter is read (how much time a pick frees), so the day is planned once, without the
+  // optional stops that fill spare time: the plan the meter itself measures (meterCalc), never a second plan.
   // fast (the Sights list's marks): measured without the optional stops that fill spare time (the time meter never
   // counts them), so a check plans the day once instead of twice. The won't-fit box and its fixes plan in full.
   const keep = { selected: d.selected, hours: d.hours, startTime: d.startTime, fillTime: d.fillTime, mine: d.mine };
   // A sight tried here is the traveler's own choice, as it will be once added (a boat they choose is planned with its
   // warning): Nov 21 outside check, Capri's box said it could never fit a 9 h 45 min day it fits in 6 h 44 min.
   const added = (sel || []).filter(id => !(keep.selected || []).includes(id)); if (added.length) d.mine = [...new Set((d.mine || []).concat(added))];
-  d.selected = sel; if (fast) d.fillTime = false; if (t && t.hours != null) d.hours = t.hours; if (t && t.startTime) d.startTime = t.startTime; forget0(d);
-  try { const p = fast && window.__kairouteAlone ? window.__kairouteAlone(d, () => buildPlanRaw(d)) : trying(() => buildPlan(d)), m = meterCalc(p, d); return { p, m }; }
+  d.selected = sel; if (fast || meterOnly) d.fillTime = false; if (t && t.hours != null) d.hours = t.hours; if (t && t.startTime) d.startTime = t.startTime; forget0(d);
+  try { if (meterOnly) { const p = trying(() => buildPlan(d)); return { p, m: meterCalc(p, d) }; }
+    const p = fast && window.__kairouteAlone ? window.__kairouteAlone(d, () => buildPlanRaw(d)) : trying(() => buildPlan(d)), m = meterCalc(p, d); return { p, m }; }
   finally { Object.assign(d, keep); if (keep.fillTime === undefined) delete d.fillTime; if (keep.mine === undefined) delete d.mine; forget0(d); }
 }
 // The same test as the planner's (E.roomFor): a day left with no time for lunch has no room for this sight either.
@@ -16662,27 +16690,37 @@ function fitOpen(d, id) {
   if (s) { try { need = fitCostOf(buildPlan(d), s).min; } catch (e) {} if (!(need > 0)) try { need = stopCost(base.p, s).min; } catch (e) {} if (!(need > 0)) need = Math.max(5, full.m.used - base.m.used); }
   // The box opens at once with what is known (the meter, why it doesn't fit); the ways to fit it are worked out next,
   // each a full plan of the day, and fill in a moment later (Nov 20 sweep: a day trip's box took 3.7 s on a phone).
-  const prov = { fixes: [], d, id, s, need, never: false, others: [], moves: [], dayFirst: false, canRoom: false, base: base.m, rows: [], sugg: [], drop: new Set(), times: [], loading: true };
+  const memo = new Map([[boxTrialKey(d, sel0), base], [boxTrialKey(d, target), full]]);
+  const prov = { fixes: [], d, id, s, need, never: false, others: [], moves: [], dayFirst: false, canRoom: false, base: base.m, rows: [], sugg: [], drop: new Set(), times: [], loading: true, memo };
   fitState = prov; fitShow();
   setTimeout(() => { if (fitState !== prov || day() !== d) return; fitFinish(d, id, s, sel0, target, base, full, need, prov); }, 30);
   return false;
 }
+// While a box is open its day doesn't change, so the same set of picks is never planned twice: the ways to fit it, and
+// each redraw of the box (opening, the ways filling in, a pick ticked off in it), reuse what was already measured.
+const boxTrialKey = (o, sel, t, fast, mo) => trip.days.indexOf(o) + "|" + sel.join(",") + "|" + (t ? JSON.stringify(t) : "") + "|" + (fast ? 1 : 0) + (mo ? "m" : "");
+function fitCached(memo, o, sel, t, fast, mo) { if (!memo) return fitTrial(o, sel, t, fast, mo); const k = boxTrialKey(o, sel, t, fast, mo); if (!memo.has(k)) memo.set(k, fitTrial(o, sel, t, fast, mo)); return memo.get(k); }
 function fitFinish(d, id, s, sel0, target, base, full, need0, prov) {
   let need = need0;
   const city = cityFor(d); if (!city) return;
   const picks = allSites(city).filter(x => sel0.includes(x.id));
-  const fitsWithout = ids => fitsAll(fitTrial(d, target.filter(i => !ids.includes(i))));
-  const rows = picks.map(x => { const r = fitTrial(d, sel0.filter(i => i !== x.id)); return { x, frees: Math.max(0, base.m.used - (r.m ? r.m.used : base.m.used)), alone: fitsWithout([x.id]) }; });
+  // Each way to fit it is a full plan of the day; the same set of picks is never planned twice while the box is worked
+  // out (a swap re-planned exactly the day its row had just measured, and the box took over 2.5 s to fill on a phone).
+  const memo = prov.memo, trial = (o, sel, t, fast, mo) => fitCached(memo, o, sel, t, fast, mo);
+  const fitsWithout = ids => fitsAll(trial(d, target.filter(i => !ids.includes(i))));
+  const rows = picks.map(x => { const r = trial(d, sel0.filter(i => i !== x.id), null, false, true); return { x, frees: Math.max(0, base.m.used - (r.m ? r.m.used : base.m.used)), alone: fitsWithout([x.id]) }; });
   const value = x => (x.mustSee ? 100 : 0) + (x.unesco ? 20 : 0) + (fameW(x) || 1) * 5;
   const one = rows.filter(r => r.alone && !r.x.mustSee).sort((a, b) => value(a.x) - value(b.x) || a.frees - b.frees)[0];
   let sugg = one ? [one.x.id] : [];
   const canRoom = picks.length > 0 && fitsWithout(picks.map(x => x.id));
-  trip.days.forEach(o => { if (o !== d && !o.selected && !noShore(o) && cityFor(o) === city) seedPicks(o, city); });
-  const roomOn = (x, o) => o !== d && cityFor(o) === city && !(o.selected || []).includes(x.id) && !shutOn(o, x) && fitsAll(fitTrial(o, [...(o.selected || []), x.id]));
+  let seeded = false; trip.days.forEach(o => { if (o !== d && !o.selected && !noShore(o) && cityFor(o) === city) { seedPicks(o, city); seeded = true; } });
+  if (seeded) memo.clear(); // other days' picks can change how this day plans: nothing measured before is reused
+  const roomOn = (x, o) => o !== d && cityFor(o) === city && !(o.selected || []).includes(x.id) && !shutOn(o, x) && fitsAll(trial(o, [...(o.selected || []), x.id]));
   // A new sight: other days where it fits. An over day: other days where each pick that doesn't fit would.
-  const others = s ? trip.days.filter(o => roomOn(s, o)).slice(0, 2) : [];
-  const moves = s ? [] : (full.m.dropped || []).slice(0, 3).flatMap(x => { const px = picks.find(p => p.id === x.id); return px ? trip.days.filter(o => roomOn(px, o)).slice(0, 2).map(o => ({ x: px, o })) : []; });
-  const alone = s ? fitTrial(d, [id]) : null, never = s ? !fitsAll(alone) : false;
+  const firstTwo = x => { const out = []; for (const o of trip.days) { if (roomOn(x, o)) out.push(o); if (out.length >= 2) break; } return out; }; // the first two days with room: later days are never planned
+  const others = s ? firstTwo(s) : [];
+  const moves = s ? [] : (full.m.dropped || []).slice(0, 3).flatMap(x => { const px = picks.find(p => p.id === x.id); return px ? firstTwo(px).map(o => ({ x: px, o })) : []; });
+  const alone = s ? trial(d, [id]) : null, never = s ? !fitsAll(alone) : false;
   const times = timeOptions(d, target);
   const dayFirst = !!s && others.length > 0 && !sugg.length;
   if (dayFirst) sugg = [];
@@ -16690,7 +16728,7 @@ function fitFinish(d, id, s, sel0, target, base, full, need0, prov) {
   // Ready-made fixes the traveler accepts with one tap: the app does the arithmetic.
   const endOf = r => r && r.p && !r.p.error ? r.p.end : null;
   const fixes = [];
-  const swapSet = ids => { const r = fitTrial(d, target.filter(i => !ids.includes(i))); return fitsAll(r) ? { kind: "swap", drop: ids, end: endOf(r) } : null; };
+  const swapSet = ids => { const r = trial(d, target.filter(i => !ids.includes(i))); return fitsAll(r) ? { kind: "swap", drop: ids, end: endOf(r) } : null; };
   const byVal = rows.slice().sort((a, b) => value(a.x) - value(b.x) || a.frees - b.frees);
   for (const r of byVal.filter(r => r.alone)) { const f = swapSet([r.x.id]); if (f) { f.must = r.x.mustSee; fixes.push(f); } if (fixes.length >= 2) break; }
   // Two picks at most: a bigger swap rebuilds the day, and another day or new times serve better.
@@ -16700,7 +16738,7 @@ function fitFinish(d, id, s, sel0, target, base, full, need0, prov) {
   // nothing else picked, it can't fit this day" with 7 sights on a 9 h 45 min day it fits alone).
   if (!fixes.length && canRoom && s) { const ids = [];
     // Measured the quick way (no optional fill) while growing the set; only the set found is planned in full.
-    for (const r of byVal.slice().sort((a, b) => a.x.mustSee - b.x.mustSee)) { ids.push(r.x.id); if (!fitsAll(fitTrial(d, target.filter(i => !ids.includes(i)), null, true))) continue;
+    for (const r of byVal.slice().sort((a, b) => a.x.mustSee - b.x.mustSee)) { ids.push(r.x.id); if (!fitsAll(trial(d, target.filter(i => !ids.includes(i)), null, true))) continue;
       const f = swapSet(ids); if (f) { f.must = ids.some(i => (picks.find(x => x.id === i) || {}).mustSee); fixes.push(f); } break; } }
   // The planner's own way: the sight goes in and a visit or lunch gets shorter, each change named (never done quietly).
   if (s && fitsAll(full)) { const cut = shortened(full.p, base.p); if (cut.length) fixes.push({ kind: "shorter", cut, end: endOf(full) }); }
@@ -16711,7 +16749,7 @@ function fitFinish(d, id, s, sel0, target, base, full, need0, prov) {
   const rank = f => f.kind === "shorter" ? -1 : f.kind === "swap" ? (f.must ? 3 : 0) : f.kind === "time" ? 1 : 2;
   fixes.sort((a, b) => rank(a) - rank(b));
   if (fitState !== prov) return; // closed, or another box opened, while the ways were worked out
-  fitState = { fixes, d, id, s, need, never, others, moves, dayFirst, canRoom, base: base.m, rows, sugg, drop: prov.drop, times };
+  fitState = { fixes, d, id, s, need, never, others, moves, dayFirst, canRoom, base: base.m, rows, sugg, drop: prov.drop, times, memo };
   fitShow();
 }
 // A sight closed on the day the traveler tried to add it to: say why, and offer, in one tap, a day of the trip here
@@ -16748,11 +16786,11 @@ function fitShow() {
 }
 function fitHTML() {
   const F = fitState, d = F.d, sel = [...d.selected.filter(i => !F.drop.has(i) && i !== F.id), ...(F.id ? [F.id] : [])];
-  const r = fitTrial(d, sel), m = r.m, ok = fitsAll(r);
+  const r = fitCached(F.memo, d, sel), m = r.m, ok = fitsAll(r);
   const freed = F.rows.filter(x => F.drop.has(x.x.id)).reduce((a, x) => a + x.frees, 0);
   // Until it fits, a new sight is counted as the day as planned without it plus its visit and detour.
   let used = m ? m.used : 0;
-  if (!ok && F.s) { const wo = fitTrial(d, sel.filter(i => i !== F.id)); let nd = F.need; try { if (wo.p && !wo.p.error) nd = stopCost(wo.p, F.s).min; } catch (e) {} if (wo.m) used = wo.m.used + nd; }
+  if (!ok && F.s) { const wo = fitCached(F.memo, d, sel.filter(i => i !== F.id)); let nd = F.need; try { if (wo.p && !wo.p.error) nd = stopCost(wo.p, F.s).min; } catch (e) {} if (wo.m) used = wo.m.used + nd; }
   const avail = m ? m.avail : F.base.avail, over = Math.max(0, used - avail), pct = Math.min(100, Math.round(used / avail * 100));
   const when = d.type === "port" ? "your time ashore" : "today";
   // It fits only if something on the day gets shorter: said as such, with each change named (Nov 19, Richard).
@@ -18667,7 +18705,11 @@ function alarmTick() {
       if (due && !(liveOn(d) && d.live.at > due.time)) { liveLastAuto[d.id] = Date.now(); replanNow(d, { auto: true, behind: now - due.time }); return; } }
   }
   if (fixed) {
-    const el = document.getElementById("cdBig"), sub = document.getElementById("cdSub"), msg = document.getElementById("cdMsg"), srcEl = document.getElementById("cdSrc");
+    // R-28: each tick writes the countdown's words once, already in the traveler's clock (12 or 24 hours), and only
+    // where they changed: writing "15:18" for the clock to turn into "3:18 pm" changed the screen twice on every tick,
+    // so a page holding the countdown never settled (Choose sights, steady-screens check, 2.8 s).
+    const kept = new Map(), T = e => e && { get textContent() { return kept.has(e) ? kept.get(e) : e.textContent; }, set textContent(v) { kept.set(e, String(v)); }, get hidden() { return e.hidden; }, set hidden(v) { if (e.hidden !== !!v) e.hidden = !!v; }, set className(v) { if (e.className !== v) e.className = v; } }, cls = (e, c, on) => { if (e && e.classList.contains(c) !== !!on) e.classList.toggle(c, !!on); };
+    const el = T(document.getElementById("cdBig")), sub = T(document.getElementById("cdSub")), msg = T(document.getElementById("cdMsg")), srcEl = T(document.getElementById("cdSrc"));
     const fromTxt = st.src === "GPS" ? "where you are" : st.from.name, legTxt = `${st.leg.transit ? st.leg.how : st.leg.how.toLowerCase()} ${dur(st.leg.min)}`;
     const word = d.type === "port" ? `Be back at the ship by ${fmt(st.backBy)} at the latest, ${dur(shipToPort(d, d.allAboard) - st.backBy)} before all aboard (${d.allAboard}).` : d.type === "embark" ? `${boardAt(d) != null ? `Boarding time ${fmt(boardAt(d))}, all aboard` : "All aboard"} ${d.allAboard}. Be at the terminal by ${fmt(st.backBy)}.` : `${MODES[d.mode].label} at ${d.time}. Be at ${st.point.name} by ${fmt(st.backBy)}.`;
     const R = st.ride, dest = d.type === "departure" ? st.point.name : "the ship";
@@ -18679,13 +18721,13 @@ function alarmTick() {
     if (sub && st.nothingAway && st.now == null && !R) sub.textContent = `${word} Nothing is planned away from ${st.from && st.from.name ? st.from.name : "here"}, so leave in time from wherever you go.`;
     else if (sub && st.sameSpot && st.now == null && !R) sub.textContent = `${word} ${st.via.name} by ${fmt(st.goBy)} (${dur(st.via.minutes || 0)}), then leave by ${fmt(st.leaveBy)}.`;
     else if (sub) sub.textContent = R && st.now != null ? `${word} ${rideTxt}` : `${word}${viaTxt} From ${fromTxt}: ${legTxt}, so leave by ${fmt(st.leaveBy)}${st.early ? " (early enough from any of today's stops)" : ""}.${R ? " " + rideTxt : ""}`;
-    const agent = document.getElementById("cdAgent"); if (agent) agent.hidden = !(R && (R.none || R.missed) && d.portAgent);
+    const agent = T(document.getElementById("cdAgent")); if (agent) agent.hidden = !(R && (R.none || R.missed) && d.portAgent);
     if (srcEl) srcEl.textContent = `Travel time: ${st.leg.src}${st.src === "GPS" ? ", from your GPS position" : st.src === "plan" ? ", from where the plan has you now" : ""}.`;
     // How sure the way back is, from the plan itself (the engine's leaveAt.basis: the weakest ride on it), said by the
     // leave-by time (Nov 21 outside review: a guessed way back must never read as sure as a timetabled one).
     // Said on the card itself, next to the time (Nov 21 outside check: it was only in the small print, so the card read
     // as sure on a guess as on a timetable): a word under the time, and the sentence first in the details.
-    const basis = plan.engine2 && plan.engine2.leaveAt && plan.engine2.leaveAt.basis, bEl = document.getElementById("cdBasis"), bLine = document.getElementById("cdBasisLine");
+    const basis = plan.engine2 && plan.engine2.leaveAt && plan.engine2.leaveAt.basis, bEl = T(document.getElementById("cdBasis")), bLine = T(document.getElementById("cdBasisLine"));
     const bWord = { timetable: "by timetable", roads: "by road map", estimate: "estimate", walk: "walk back" }[basis] || "";
     const bSay = basis === "timetable" ? "This time rests on a timetable: the way back is a ride with real departures, with extra time for delays."
       : basis === "roads" ? "This time rests on the road map, with no live traffic: extra time for delays is in it."
@@ -18694,16 +18736,16 @@ function alarmTick() {
     if (bEl) { bEl.textContent = bWord; bEl.hidden = !bWord; }
     if (bLine) { bLine.textContent = bSay; bLine.hidden = !bSay; }
     if (srcEl && (d.type === "port" || d.type === "embark")) srcEl.textContent += " Being on board on time is your responsibility: confirm the all-aboard time with your cruise line on the day. Ships don't wait.";
-    const chip = document.getElementById("cdCard"), lbl = document.getElementById("cdLbl");
-    if (st.now == null) { if (lbl) lbl.textContent = st.nothingAway ? "Back by" : "Leave by"; if (chip) chip.classList.remove("amber", "soon", "go"); if (el) el.textContent = fmt(st.leaveBy); if (msg) msg.hidden = true; if (srcEl) srcEl.textContent += ` On ${fmtDate(d.date)} it counts down live from your GPS position, with alerts.`; }
+    const chip = document.getElementById("cdCard"), lbl = T(document.getElementById("cdLbl"));
+    if (st.now == null) { if (lbl) lbl.textContent = st.nothingAway ? "Back by" : "Leave by"; ["amber", "soon", "go"].forEach(c => cls(chip, c, false)); if (el) el.textContent = fmt(st.leaveBy); if (msg) msg.hidden = true; if (srcEl) srcEl.textContent += ` On ${fmtDate(d.date)} it counts down live from your GPS position, with alerts.`; }
     else {
       const left = st.leaveBy - st.now;
       const big = left > 0 ? (left >= 60 ? Math.floor(left / 60) + "h " + String(Math.floor(left % 60)).padStart(2, "0") + "m" : Math.ceil(left) + " min") : "Go now";
       if (el) el.textContent = big;
       const level = left <= 0 ? "go" : left <= 15 || (R && R.none) ? "soon" : "";
       if (lbl) lbl.textContent = left > 0 ? "Leave in" : "Leave";
-      const to = chip && chip.querySelector(".cdto"); if (to && R) to.textContent = R.none ? "taxi back now" : `for the ${fmt(R.next.t)} ${R.word}`;
-      if (chip) { chip.classList.toggle("amber", left > 15 && left <= 30); chip.classList.toggle("soon", level === "soon"); chip.classList.toggle("go", level === "go"); }
+      const to = T(chip && chip.querySelector(".cdto")); if (to && R) to.textContent = R.none ? "taxi back now" : `for the ${fmt(R.next.t)} ${R.word}`;
+      cls(chip, "amber", left > 15 && left <= 30); cls(chip, "soon", level === "soon"); cls(chip, "go", level === "go");
       let text = left <= 0 ? `Head back now: you're ${dur(Math.ceil(-left))} past your leave-by time.` : left <= 30 ? `Start heading back in ${Math.ceil(left)} minutes.` : `You have time. Leave ${fromTxt} by ${fmt(st.leaveBy)}.`;
       if (R && R.none) text = `Missed the last safe ${R.word}. Take a taxi to ${dest} now (about ${dur(R.taxiMin)}).${d.portAgent && d.type === "port" ? " If you can't make all aboard, call the port agent: " + d.portAgent + "." : ""}`;
       else if (R && left > 0) text = (R.missed ? `Missed the ${fmt(R.planned.t)} ${R.word}: the next safe one is ${fmt(R.next.t)}. ` : "") + (R.next === R.last && left <= 30 ? `Last safe ${R.word} back: leave in ${Math.ceil(left)} minutes.` : left <= 30 ? `Leave in ${Math.ceil(left)} minutes for the ${fmt(R.next.t)} ${R.word}.` : `You have time. Leave by ${fmt(st.leaveBy)} for the ${fmt(R.next.t)} ${R.word}.`);
@@ -18718,8 +18760,9 @@ function alarmTick() {
         // Warn early: about 30 minutes before you must leave for the last safe departure.
         if (!R.none && R.lastLeave != null && R.lastLeave - st.now <= 30 && R.lastLeave - st.now > 0) once("lastsafe", `Last safe ${R.word} soon`, `The last ${R.word} that gets you to ${dest} in time leaves ${R.where} at ${fmt(R.last.t)}. Leave by ${fmt(R.lastLeave)}.`);
       }
-      if (bar) { bar.className = level; bar.innerHTML = `<span class="ab-time">${esc(big)}</span><span class="ab-txt">${esc(fixedTitle(d))}: leave by ${fmt(st.leaveBy)} · ${esc(legTxt)}${(d.type === "port" || d.type === "embark") && d.allAboard ? ` · official all aboard ${fmt(shipToPort(d, d.allAboard))}` : ""}</span><button data-act="alarmopen">Open</button>`; }
+      if (bar) { if (bar.className !== level) bar.className = level; const html = `<span class="ab-time">${esc(big)}</span><span class="ab-txt">${esc(fixedTitle(d))}: leave by ${fmt(st.leaveBy)} · ${esc(legTxt)}${(d.type === "port" || d.type === "embark") && d.allAboard ? ` · official all aboard ${fmt(shipToPort(d, d.allAboard))}` : ""}</span><button data-act="alarmopen">Open</button>`; if (bar.dataset.was !== html) { bar.dataset.was = html; bar.innerHTML = html; } }
     }
+    for (const [e, v] of kept) { const w = typeof clockText === "function" && window.__kairoutePlant !== "clockflip" ? clockText(v) : v; /* plant: the Dec 11 tick that wrote 24-hour times for the clock to rewrite */ if (e.textContent !== w) e.textContent = w; }
   }
   const show = !!(bar && fixed && live && st && st.now != null && view !== "plan" && !FULL_VIEWS[view]);
   if (bar) bar.hidden = !show; document.documentElement.classList.toggle("alarmon", show);
@@ -24764,4 +24807,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="7d60c74b-1797087528";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="e3501615-1797120565";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
