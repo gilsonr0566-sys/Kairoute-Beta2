@@ -3127,6 +3127,23 @@ if (typeof module !== "undefined") module.exports = KEngine;
     const within = g => { const out = []; const walk = k => (members.get(k) || []).forEach(m => { out.push(m); walk(m); }); walk(String(g)); return out; };
     return { kind, groupOf, members, top, within };
   };
+  // R-57 (Dec 17): a visit includes only what its time covers. A sight with no door (a fountain, a lane), a quick look
+  // (a quarter of an hour or less) or anything inside a visit with its own gate (the time inside covers what is inside)
+  // is seen in its group's visit. A sight with its own door on an open walk (a square, a quarter, a park) is seen in it
+  // only while the walk's planned time holds that visit and half an hour of walking around it (with what was folded into
+  // it), most worth first. Any other one is not seen there: the stop never names it as included and the day never holds
+  // it as seen (picked on the walk's day, it folds into the walk with its own time: E.foldPicks). Before, every member was
+  // "included": a square of 30 minutes said it included a museum of an hour, a lane walk of 35 minutes an underground
+  // tour. Not yet: the app adds such a sight to a day on its own only as a must-see; else the traveler picks it.
+  // h: the visit; ms: its members not planned as stops, most worth first; minutes: the visit's planned time; used: the
+  // minutes of what was folded into it. Returns the members it covers.
+  E.seenInVisit = (h, ms, minutes, used) => {
+    const gated = !!h && !h.far && E.needsHours(h) && !E.isOpenArea(h); let room = (minutes || 0) - 30 - (used || 0); const out = [];
+    for (const m of ms) { if (!m) continue;
+      if (!h || gated || !E.needsHours(m) || (m.minutes || 30) <= 15) { out.push(m); continue; }
+      const t = m.minutes || 30; if (t <= room) { out.push(m); room -= t; } }
+    return out;
+  };
   // Claim a visit in the ledger: a group claims everything inside it, a site claims itself, all on one day.
   E.claimVisit = (ledger, groups, id, day) => {
     const ids = [String(id)].concat(groups.kind.get(String(id)) === "group" ? groups.within(id) : []);
@@ -3242,8 +3259,11 @@ if (typeof module !== "undefined") module.exports = KEngine;
 // after its own day is planned may still be used by a later day. Pure and order-free: ties break by id.
 (function (E) {
   // days: [{ i, free (minutes), wishes: [sights] }]. sights: the place's sights as they are with nothing picked (with
-  // worth, lat, lng, minutes). Returns Map(sight id -> day index).
-  E.splitAreas = (days, sights) => {
+  // worth, lat, lng, minutes). canSee(i, s), when given: day i's own time holds a visit to s in its hours (R-56: an
+  // arrival evening was given only sights shut by then, and planned nothing beside a palace and a museum open till 7
+  // and 8 pm). home: where the stay's days start. Returns Map(sight id -> day index).
+  E.splitAreas = (days, sights, canSee, home) => {
+    const sees = (i, s) => !canSee || canSee(i, s), most = Math.max(...days.map(d => d.free));
     const out = new Map();
     const list = sights.filter(s => E.fin(s.lat) && E.fin(s.lng)).slice().sort((a, b) => (b.worth || 0) - (a.worth || 0) || E.byId(a, b));
     if (days.length < 2 || !list.length) return out;
@@ -3259,7 +3279,12 @@ if (typeof module !== "undefined") module.exports = KEngine;
     days.slice().sort((a, b) => b.free - a.free || a.i - b.i).forEach(d => {
       const have = [...seeds.values()];
       let best = null, bestD = -1;
-      for (const s of good) { const dist = have.length ? Math.min(...have.map(p => E.hav(p, s))) : 0; if (dist > bestD + 1e-9) { best = s; bestD = dist; } }
+      // A day's seed is a sight it can see in its own time (any good sight when it can see none). A short day (an arrival
+      // evening, a leaving morning: under 0.6 of the stay's longest) has no time for a far corner of town: its seed is the
+      // good sight it can see nearest where the stay starts its days, not yet a seed.
+      const mine = good.filter(s => sees(d.i, s)), from = mine.length ? mine : good;
+      if (home && E.fin(home.lat) && d.free < 0.6 * most) { const near = from.filter(s => !have.some(p => p.lat === s.lat && p.lng === s.lng)).sort((a, b) => E.hav(home, a) - E.hav(home, b) || E.byId(a, b))[0]; if (near) { seeds.set(d.i, { lat: near.lat, lng: near.lng }); return; } }
+      for (const s of from) { const dist = have.length ? Math.min(...have.map(p => E.hav(p, s))) : 0; if (dist > bestD + 1e-9) { best = s; bestD = dist; } }
       seeds.set(d.i, { lat: best.lat, lng: best.lng });
     });
     // Each day's room: its share of all the sights' minutes, plus a little slack, so no day takes everything.
@@ -3267,7 +3292,8 @@ if (typeof module !== "undefined") module.exports = KEngine;
     for (const s of list) {
       const k = String(s.id), cost = (s.minutes || 30) + 12;
       const order = days.map(d => ({ i: d.i, dist: E.hav(seeds.get(d.i), s) })).sort((a, b) => a.dist - b.dist || a.i - b.i);
-      const day = (order.find(o => room.get(o.i) >= cost) || order[0]).i;
+      // The nearest day that can see it and has room; else the nearest that can see it; else as before.
+      const day = (order.find(o => sees(o.i, s) && room.get(o.i) >= cost) || order.find(o => sees(o.i, s)) || order.find(o => room.get(o.i) >= cost) || order[0]).i;
       out.set(k, day); room.set(day, room.get(day) - cost);
     }
     // Then the traveler's picks, each to its own day: a pick takes no room from the sights around it, so every sight
@@ -3834,8 +3860,8 @@ if (typeof module !== "undefined") module.exports = KEngine;
     // E.SIDE_ALLOW_MIN more and ending at most E.SIDE_END_MIN later. Otherwise the order chosen above stands.
     // A quick try (deciding which stops fit) allows only E.SIDE_QUICK_MIN more riding: a joined order weighed there with the
     // full allowance made fewer picks fit (odd-trips run, Nov 28: a city day of 18 picks planned 3 fewer across the trip).
+    const worse = (a, b) => a.r.over > b.r.over || a.r.late > b.r.late || (!!a.noLunch && !b.noLunch) || (a.r.lunchShort || 0) > (b.r.lunchShort || 0) || (a.r.end > win.endBy && b.r.end <= win.endBy);
     if (!(far.length && near.length) && E.sideOrders && E.splitNeighbours(order)) { const allow = quick ? E.SIDE_QUICK_MIN : E.SIDE_ALLOW_MIN;
-      const worse = (a, b) => a.r.over > b.r.over || a.r.late > b.r.late || (!!a.noLunch && !b.noLunch) || (a.r.lunchShort || 0) > (b.r.lunchShort || 0) || (a.r.end > win.endBy && b.r.end <= win.endBy);
       let pick = null;
       for (const o0 of E.sideOrders(order, from, to, om)) { let o = o0, c = withLunch(o, win, ctx, quick); if (needs(c)) ({ order: o, cur: c } = repair(o, c, true, !hard(c)));
         if (E.splitNeighbours(o) || worse(c, cur) || c.r.rideMin > cur.r.rideMin + allow || c.r.end > cur.r.end + E.SIDE_END_MIN) continue;
@@ -3846,8 +3872,46 @@ if (typeof module !== "undefined") module.exports = KEngine;
         const k = cost(c) - (String(o[0].id) === String(order[0].id) ? E.SIDE_FIRST_COST : 0);
         if (!pick || k < pick.k) pick = { o, c, k }; }
       if (pick) { order = pick.o; cur = pick.c; } }
+    // THE RIGHT HOUR (rule R-51, Dec 15 2026, a guide's read of the sample trip: a capital's hilltop ruin at 11:25 am
+    // after the smaller site below it, with lunch at 2:05 pm; an ancient city, the reason for the port call, last at
+    // 2:19 pm on a ship day; a city's great basilica at 3:00 pm). A day's stops are a loop from where it starts back to
+    // there, and a loop rides the same either way round: which way the day went was left to the tie-break of the route
+    // search. Now the day's main sight (E.mainStop) comes first, or as early as the day allows, when that costs nothing.
+    // Tried (E.mainTurns): the whole loop the other way; the loop the other way with its first one or two stops, or its
+    // last one, left where they are (a stop beside the pier stays first when its door shuts before the loop would come
+    // back to it); and the main sight alone moved to the front or to second place. One is taken when the main sight,
+    // now starting after E.MAIN_BY, starts at least E.MAIN_GAIN minutes earlier, and nothing is paid for it: nobody is
+    // later at a door, the day is no more over, lunch is not lost or shortened, nor later than it was past E.MAIN_LUNCH, no visit loses
+    // time that lunch does not get, no wait is added, the day rides no more (E.MAIN_RIDE) and ends no later
+    // (E.SIDE_END_MIN; E.MAIN_RIDE on a day with a time to be back, where the last stop is also no farther from the way
+    // back, and the day does not then go back by taxi past a train it would have caught: R-55), and neighbours stay side by side. Of several, the one that sees the main sight first; the fuller turn on a tie.
+    if (!quick && E.MAIN_BY != null && order.length > 1 && !(far.length && near.length)) { const main = E.mainStop(order), startOf = r => { const x = main && r.items.find(x => x.t === "stop" && String(x.id) === String(main.id)); return x && E.fin(x.at) ? x.at : null; }, now = startOf(cur.r);
+      if (now != null && now >= E.MAIN_BY && String(order[0].id) !== String(main.id)) { const back = k => (to && k.length ? om(k[k.length - 1], to) : 0), split0 = !!(E.splitNeighbours && E.splitNeighbours(order));
+        const eaten = c => c.r.items.filter(x => x.t === "meal").reduce((a, x) => a + (x.min || 0), 0), lunchAt = c => { const m = c.r.items.find(x => x.t === "meal" && x.meal === "Lunch" && E.fin(x.at)); return m ? m.at : null; };
+        let best = null;
+        for (let o of E.mainTurns(order, main)) {
+          if ((!split0 && E.splitNeighbours && E.splitNeighbours(o)) || (win.hard && back(o) > back(order) + E.MAIN_RIDE)) continue;
+          // Lunch only adds time: an order already more over, later at a door or with the main sight no earlier can't win.
+          // (Riding is weighed with lunch in: the ride on from the table can be shorter than the ride between two sights.)
+          const bare = walk(o, win, ctx, { cap: cur.r.over, lateCap: cur.r.late }), b0 = startOf(bare);
+          if (bare.over > cur.r.over || bare.late > cur.r.late || (b0 != null && b0 > now - E.MAIN_GAIN)) continue;
+          let c = withLunch(o, win, ctx, quick); if (needs(c)) ({ order: o, cur: c } = repair(o, c, false, true));
+          const then = startOf(c.r), l0 = lunchAt(cur), l1 = lunchAt(c);
+          if (then == null || then > now - E.MAIN_GAIN || worse(c, cur) || c.r.rideMin > cur.r.rideMin + E.MAIN_RIDE || c.r.end > cur.r.end + (win.hard ? E.MAIN_RIDE : E.SIDE_END_MIN)) continue;
+          if ((l0 != null && l1 != null && l1 > Math.max(l0 + E.SIDE_END_MIN, E.MAIN_LUNCH)) || (c.r.lunchLate || 0) > (cur.r.lunchLate || 0) || (c.r.visitCut || 0) - (cur.r.visitCut || 0) > Math.max(0, eaten(c) - eaten(cur)) || E.idleBlocks(c) > E.idleBlocks(cur) || (!split0 && E.splitNeighbours && E.splitNeighbours(o)) || (win.hard && back(o) > back(order) + E.MAIN_RIDE) || (win.hard && backMissOf(c) && !backMissOf(cur))) continue;
+          if (!best || then < best.then - 1e-9) best = { o, c, then }; }
+        if (best) { order = best.o; cur = best.c; } } }
     return cur;
   }
+  // The day's main sight: the must-see stop in town worth the most (a day with no must-see has none).
+  E.MAIN_BY = 11 * 60; E.MAIN_GAIN = 60; E.MAIN_RIDE = 5; E.MAIN_LUNCH = 13 * 60 + 30;
+  E.mainStop = stops => stops.filter(s => !s.far && E.fin(s.worth) && (s.mustSee || E.has(s, "must-see"))).sort((a, b) => (b.worth || 0) - (a.worth || 0) || (b.minutes || 0) - (a.minutes || 0) || E.byId(a, b))[0] || null;
+  // The other ways round a day's loop that may see its main sight earlier (R-51), the fullest turn first.
+  E.mainTurns = (order, main) => { const n = order.length, out = [order.slice().reverse()], seen = new Set([order.map(s => s.id).join("|")]);
+    for (const i of [1, 2]) if (n - i >= 2) out.push(order.slice(0, i).concat(order.slice(i).reverse()));
+    if (n >= 3) out.push(order.slice(0, n - 1).reverse().concat(order.slice(n - 1)));
+    const rest = order.filter(s => s !== main), mi = order.indexOf(main); for (const i of [0, 1]) if (i < mi) out.push(rest.slice(0, i).concat([main], rest.slice(i)));
+    return out.filter(o => { const k = o.map(s => s.id).join("|"); if (seen.has(k)) return false; seen.add(k); return true; }); };
   // What gives way first: the app's own additions, then the traveler's picks in town, and last a day out of town the
   // traveler picked (a trip out is the day's purpose; the sights in town can move to another day).
   // A sight with its own finished guide or a must-see counts as wanted, like a pick.
@@ -4406,6 +4470,9 @@ if (typeof module !== "undefined") module.exports = KEngine;
   // and is taken only by the traveler's choice), nor one the map's water check hasn't answered for yet (Nov 21 outside
   // check: an island off the old town was picked and planned by taxi before the check came back).
   const wetOrUnknown = s => !!(s.acrossWater || s.waterPending || E.byBoat(s.travelNote) || E.waterOnly(s));
+  // The words for sights the map is still being asked about (waterPending), on a day with a time to be back (E112).
+  const waterWaitWords = names => (names && names.length ? E.listWords(names, "and") + (names.length > 1 ? " aren't" : " isn't") + " planned yet" : "No sight is planned here yet")
+    + ": the map is still being asked which sights here need a boat, and on a day with a time to be back none is picked until it answers. This plan fills in by itself.";
   function autoPicks(pool, win, ctx) {
     const free = pool.filter(s => !s.far && !s.quick && ctx.mayAdd(s.id) && !(win.hard && wetOrUnknown(s)));
     if (!free.length) return [];
@@ -4527,7 +4594,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
   // "Castel" was on neither): read from the sight's tags, which the app sets once per sight. Anything not open-air needs
   // hours; a trip out of town is its own place.
   E.needsHours = s => !!s && !s.far && !E.has(s, "open-air");
-  const ACT = /didn't fit|would arrive after|too late to see before|is closed on|Boats keep their own timetable|^Bring lunch|where you put it|when you locked the day|lunch is back on board|no room for lunch|take a boat back/i, FREE = /^Free time|^Time left for|^Nothing left to plan/;
+  const ACT = /didn't fit|would arrive after|too late to see before|is closed on|Boats keep their own timetable|^Bring lunch|where you put it|when you locked the day|lunch is back on board|no room for lunch|take a boat back/i, FREE = /^Free time|^Time left for|^Nothing left to plan|^The day is yours/;
   // What is known of each place to eat that day: the day's own facts first, else the hours the place has on the map, read
   // for that date (Nov 23 real-map check: 10 of 140 lunches were planned at places shut at that hour, Sorbillo at 11:45 when
   // it opens at noon, because the map hours never reached the planner). Hours this reader can't fully read stay unknown.
@@ -4728,7 +4795,19 @@ if (typeof module !== "undefined") module.exports = KEngine;
           const also = idx.find(i => i !== outing.day && sel[i].some(id => { const s = allById.get(String(id)); return s && s.far && wishDay.get(String(id)) === i; }));
           if (also != null) dayTripAlso.set(outing.day, also); }
       }
-      const split = E.splitAreas(stay.filter(x => !outing || x.i !== outing.day), sights);
+      // R-56: a day's area holds sights it can see in its own time: open then (its hours that date, or the hours assumed
+      // for a place with a door when none are known), and not shut that day; an open place any time the day has room.
+      // Room is the visit and half an hour more to get there and on: with the visit alone, a leaving morning was given
+      // a palace it could just see between opening and its bags, planned only a square before it, and the palace was
+      // planned on no day of the stay (the example trip on the built page, Dec 17).
+      const canSee = (i, s) => { const w = wins[i], from = w.sightFrom || w.start, to = E.fin(w.sightTo) ? w.sightTo : w.endBy, need = (s.minutes || 30) + 30;
+        if (!E.fin(from) || !E.fin(to)) return true; if (!E.needsHours(s)) return to - from >= need;
+        const f = (days[i].sites || {})[s.id]; if (f && f.closed) return false;
+        const known = !!(f && !f.allDay && f.oh && f.oh.spans && f.oh.spans.length), last = known && E.fin(f.oh.last) ? f.oh.last : null;
+        const spans = f && f.allDay ? [[0, 1440]] : known ? f.oh.spans : [[f && f.hours && f.hours.sundayAfternoon ? 13 * 60 : E.ASSUME_OPEN, E.ASSUME_CLOSE]];
+        // (entered by its last entry when one is listed, as every stop is: E.hoursFit)
+        return spans.some(([a, b]) => Math.min(b, last != null && last <= b ? last + need : b, to) - Math.max(a, from) >= need); };
+      const split = E.splitAreas(stay.filter(x => !outing || x.i !== outing.day), sights, canSee, home);
       split.forEach((v, k) => areaDay.set(key + "|" + k, v));
       // A sight with its own tour inside an area goes on the day that area is walked: one walk, not two trips.
       // The area's day is the day it was picked for, or the day its area walk falls on.
@@ -4738,6 +4817,12 @@ if (typeof module !== "undefined") module.exports = KEngine;
     // A locked day's stops are its own (R-43), set only now: the stay's areas above are shared out from the picks as they
     // were before the lock, so locking one day moves no area onto or off another. No other day takes them or its places to eat.
     pins.forEach((p, i) => { if (!p) return; p.picks.forEach(id => ledger.claimSight(id, i, "locked")); Object.values(p.meals || {}).forEach(ns => (ns || []).forEach(n => ledger.claimEat(E.eatKey(n), i, "locked"))); });
+    // A sight the traveler picked for a day that is also a place to eat (the same name within 200 m: a chocolate shop a
+    // guide lists) is that day's place: no other day eats there or is sent there for dinner (R-16, E115).
+    days.forEach((d, i) => { const city = guides[d.city]; if (!city || !wins[i] || wins[i].error || !sel[i].length) return;
+      const keys = new Set(sel[i].map(id => findSite(city, id)).filter(s => s && E.fin(s.lat) && E.fin(s.lng)).map(s => E.eatKey(s.name)));
+      (city.restaurants || []).forEach(r => { const k = E.eatKey(r.name); if (!keys.has(k) || !E.fin(r.lat) || !E.fin(r.lng)) return;
+        if (sel[i].some(id => { const s = findSite(city, id); return s && E.eatKey(s.name) === k && E.fin(s.lat) && E.hav(r, s) <= 0.2; })) ledger.claimEat(k, i, "picked"); }); });
     // Plan one day. again: the day's stops from the first pass, now free to fill from any sight still unused.
     const planDay = (i, again) => {
       const d = pinned[i];
@@ -4777,10 +4862,15 @@ if (typeof module !== "undefined") module.exports = KEngine;
       const dayEats = (city.restaurants || []).concat(townLunch).filter(r => !E.genericEat(r.name)).sort((a, b) => E.eatKey(a.name).localeCompare(E.eatKey(b.name)));
       const ctx = { single: (byCity.get(d.city) || [i]).length === 1, tr, ledger, dayIdx: i, siteDay, eats: dayEats, eatFacts: E.eatFactsFor(d, dayEats), mealPrefs: E.mealInput(d) };
       if (d.pinned && d.locked.meals) { ctx.eatHeld = {}; for (const m of ["Lunch", "Dinner"]) ctx.eatHeld[m] = new Set((d.locked.meals[m] || []).map(n => E.eatKey(n))); }
+      // One place is one place (R-16, E115): a sight that is also one of the places to eat (the same name within 200 m: a
+      // chocolate shop or a market a guide lists as a sight) is that place to eat while it is a stop, so no other day
+      // eats there or is sent there for dinner; and a day adds it on its own only when no other day eats there.
+      const eatAt = new Map(); { const byKey = new Map(); dayEats.forEach(r => { if (!E.fin(r.lat) || !E.fin(r.lng)) return; const k = E.eatKey(r.name); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(r); });
+        ranked.forEach(s => { const k = E.eatKey(s.name), rs = byKey.get(k); if (rs && E.fin(s.lat) && E.fin(s.lng) && rs.some(r => E.hav(r, s) <= 0.2)) eatAt.set(String(s.id), k); }); }
       // May this day add a sight on its own? Not one used on another day, picked for another day, or in another
       // day's area, unless that day is already planned and left it over.
       const doneDay = j => j == null || j === i || out[j] != null;
-      ctx.mayAdd = id => ledger.sightFree(id, i) && doneDay(wishDay.get(String(id))) && doneDay(areaDay.get(d.city + "|" + id));
+      ctx.mayAdd = id => ledger.sightFree(id, i) && (!eatAt.has(String(id)) || ledger.eatFree(eatAt.get(String(id)), i)) && doneDay(wishDay.get(String(id))) && doneDay(areaDay.get(d.city + "|" + id));
       const picked = new Set(sel[i].map(String));
       const groups = E.makeGroups(ranked), folded = s => groups.groupOf.get(String(s.id)) != null && !E.ownStop(s, picked);
       // An area walk whose sights with their own tour are stops of their own: the walk keeps only the time between them
@@ -4957,7 +5047,7 @@ if (typeof module !== "undefined") module.exports = KEngine;
         explain.push((d.wantsOnly ? "Not planned today: " : "") + x.name + " " + (x.needs && x.why === "didn't fit in the time" ? x.needs : x.why) + (w.length ? ". To fit it in: " + E.listWords(w.map(o => o.say), "or") : "") + "."); });
       fit.kept.forEach(s => { if (s.trimmed && !(again && again.kept.some(k => k.trimmed && String(k.id) === String(s.id)))) explain.push("A shorter visit to " + s.name + " (" + dur(s.minutes) + " instead of " + dur(s.trimmed) + ") so the rest of the day fits."); });
       const last = fit.seq.length ? fit.seq[fit.seq.length - 1] : win.head[0];
-      const dinner = E.dinnerAfter(win, win.tail.length ? win.tail[win.tail.length - 1] : last, fit.r.end, ctx, new Set(fit.seq.filter(s => s.eatKey).map(s => s.eatKey)));
+      const dinner = E.dinnerAfter(win, win.tail.length ? win.tail[win.tail.length - 1] : last, fit.r.end, ctx, new Set(fit.seq.filter(s => s.eatKey).map(s => s.eatKey).concat(fit.kept.filter(s => eatAt.has(String(s.id))).map(s => eatAt.get(String(s.id)))))); // (never dinner where the day already stopped: R-16)
       // Out of town: the town itself (a sight inside it names its town), and what its travel guide lists to eat and drink,
       // tastings and local specialties first.
       const outStop = fit.kept.find(k => k.far), townNear = s => (city.farther || []).filter(t => t !== s && !t.town && E.townEats(t).length && E.fin(t.lat) && E.fin(s.lat) && E.hav(t, s) <= 3).sort((x, y) => E.hav(x, s) - E.hav(y, s) || E.byId(x, y))[0];
@@ -5056,16 +5146,20 @@ if (typeof module !== "undefined") module.exports = KEngine;
       // A stop inside an area walked today says so: one walk, not separate trips.
       const keptIds = new Set(fit.kept.map(k => String(k.id)));
       // A group's visit names what it includes (the sights folded into it), so nothing is hidden.
-      plan.items.forEach(x => { if (x.t !== "stop") return; const inc = (groups.members.get(String(x.id)) || []).map(m => byIdR.get(String(m))).filter(m => m && !E.ownStop(m, picked));
-        const k = fit.kept.find(s => String(s.id) === String(x.id)), f = (k && k.folded) || [];
+      // R-57: only what the visit's planned time covers is named, and held for the day (E.seenInVisit).
+      const rankAt = new Map(ranked.map((s, n) => [String(s.id), n])), seenBy = new Map();
+      plan.items.forEach(x => { if (x.t !== "stop") return; const k = fit.kept.find(s => String(s.id) === String(x.id)), f = (k && k.folded) || [];
+        const inc = E.seenInVisit(byIdR.get(String(x.id)), (groups.members.get(String(x.id)) || []).map(m => byIdR.get(String(m))).filter(m => m && !E.ownStop(m, picked)).sort((a, b) => rankAt.get(String(a.id)) - rankAt.get(String(b.id))), x.min, f.reduce((a, m) => a + (m.walk ? m.own || 0 : m.extra || 0), 0));
+        seenBy.set(String(x.id), new Set(inc.map(m => String(m.id))));
         if (inc.length || f.length) { x.includes = inc.map(m => m.name).concat(f.map(m => m.name)); x.includesIds = inc.map(m => m.id).concat(f.map(m => m.id)); } });
       plan.items.forEach(x => { if (x.t !== "stop") return; const g = groups.groupOf.get(String(x.id)); if (g != null && keptIds.has(String(g))) x.within = (byIdR.get(String(g)) || {}).name; });
       const bad = guard(plan, win);
       if (bad.length) return { plan: safeDay(i, win, tr, bad) };
       const sightIds = [];
       const byIdHere = new Map(ranked.map(s => [String(s.id), s]));
-      fit.kept.forEach(s => { sightIds.push(String(s.id)); (s.folded || []).forEach(x => sightIds.push(String(x.id))); (groups.members.get(String(s.id)) || []).filter(m => !E.ownStop(byIdHere.get(String(m)), picked)).forEach(m => sightIds.push(String(m))); });
-      const eatIds = fit.seq.filter(s => s.eatKey).map(s => s.eatKey).concat(dinner ? [dinner.eatKey] : []);
+      fit.kept.forEach(s => { sightIds.push(String(s.id)); (s.folded || []).forEach(x => sightIds.push(String(x.id))); (groups.members.get(String(s.id)) || []).filter(m => !E.ownStop(byIdHere.get(String(m)), picked) && (!seenBy.has(String(s.id)) || seenBy.get(String(s.id)).has(String(m)))).forEach(m => sightIds.push(String(m))); });
+      const eatIds = fit.seq.filter(s => s.eatKey).map(s => s.eatKey).concat(dinner ? [dinner.eatKey] : []).concat(fit.kept.filter(s => eatAt.has(String(s.id))).map(s => eatAt.get(String(s.id))));
+      plan.items.forEach(x => { if (x.t === "stop" && eatAt.has(String(x.id))) x.eatPlace = true; }); // (a day planned alone holds it too: zz-engine2.js)
       sightIds.forEach(id => ledger.claimSight(id, i)); eatIds.forEach(k => ledger.claimEat(k, i));
       // Unknown opening hours are never read as open (Nov 19 review), by the one rule above: every planned stop that needs hours
       // and has none known for the date is marked, and the plan says to check.
@@ -5160,12 +5254,18 @@ if (typeof module !== "undefined") module.exports = KEngine;
     // Never a silent gap: on a place seen one day only, the sights with their own finished tour or a must-see that no day
     // could fit are named, so the traveler knows they were weighed, not missed.
     const plannedIds = new Set(); out.forEach(p => p && p.items && p.items.forEach(x => { if (x.t === "stop") plannedIds.add(String(x.id)); }));
+    const waterSaid = new Set(); // days whose sights waiting for the map are already said as waiting (E112)
     out.forEach((p, i) => { if (!p || !p.items || p.safe) return; const d = days[i], city = guides[d.city]; if (!city || (byCity.get(d.city) || []).length !== 1) return;
       const said = (p.explain || []).join(" "), left = (city.sites || []).filter(s => E.ownStop(s) && !plannedIds.has(String(s.id)) && !said.includes(s.name));
       if (!left.length) return; p.leftOut = left.map(s => s.id);
       // A sight shut that date is said shut, never "not in today's time" (R-18: the one real reason).
       const shut = left.filter(s => ((d.sites || {})[s.id] || {}).closed); if (shut.length) p.explain = (p.explain || []).concat([E.listWords(shut.map(s => s.name), "and") + (shut.length > 1 ? " are" : " is") + " closed on this date."]);
-      const open = left.filter(s => !shut.includes(s)); if (!open.length) return;
+      // Nor is a sight the map is still being asked about (does it need a boat from here?) "not in today's time": on a day
+      // with a time to be back the app never picks it on its own until the answer is in (autoPicks), and says that
+      // (E112: a ship day of eight hours and three quarters said its palace a short ride away was not in today's time).
+      const wait = wins[i] && wins[i].hard && !d.own ? left.filter(s => !shut.includes(s) && s.waterPending) : [];
+      if (wait.length) { waterSaid.add(i); p.explain = (p.explain || []).concat([waterWaitWords(wait.map(s => s.name))]); }
+      const open = left.filter(s => !shut.includes(s) && !wait.includes(s)); if (!open.length) return;
       const names = open.slice(0, 4).map(s => s.name).concat(open.length > 4 ? [(open.length - 4) + " more"] : []);
       p.explain = (p.explain || []).concat([(d.own ? "Also worth seeing here, not on your list: " : "Also worth seeing here, but not in today's time: ") + E.listWords(names, "and") + "."]); });
     // Never a silent gap of time either: an hour or more left at the end of a day are named as free time,
@@ -5183,7 +5283,22 @@ if (typeof module !== "undefined") module.exports = KEngine;
       const away = s => Math.min(...near.map(a => tr.min(a, s)));
       const fars = (city.farther || []).filter(s => !s.town && E.fin(s.lat) && !plannedIds.has(String(s.id)) && !said.includes(s.name))
         .map(s => ({ s, need: 2 * away(s) + (s.minutes || 60) })).sort((a, b) => a.need - b.need), far = fars[0];
-      if (!stops.length && !far) { p.explain = (p.explain || []).concat([`Nothing left to plan here: every sight in the guide for ${city.name || "this place"} is on your other day${(byCity.get(d.city) || []).length > 2 ? "s" : ""}. The day is yours until ${E.clock(p.endBy)}.`]); return; }
+      // Nothing planned and no trip out to name: say why only as it is (E112, R-18), and until when the time is free (R-47).
+      // "Every sight is on your other day" only when every sight of the guide here is planned on another day of the stay;
+      // sights the map is still being asked about are said as waiting (above, or here on a stay of several days).
+      // The free time ends when the traveler must set off (collect the bags, leave the last place, leave for the ship or
+      // the airport), never at the time to be there already: on a day with a time to be back and no leave-by worked out,
+      // the time is said as what it is, the time to be back.
+      if (!stops.length && !far) {
+        const others = (byCity.get(d.city) || []).filter(j => j !== i), rest = (city.sites || []).filter(s => !s.far && !s.quick && E.fin(s.lat) && !plannedIds.has(String(s.id)));
+        // (The free-time words are a "free" note, which the Day plan leaves to its free-time row; why nothing is planned is
+        // its own note, shown.)
+        const words = [], L = p.leaveAt, setOff = L ? [L.last, L.bags, L.out].filter(E.fin).reduce((a, b) => Math.min(a, b), Infinity) : Infinity;
+        if (!rest.length && others.length) words.push(`Nothing left to plan here: every sight in the guide for ${city.name || "this place"} is planned on your other day${others.length > 1 ? "s" : ""}.`);
+        else if (win.hard && !d.own && !waterSaid.has(i) && rest.length && rest.every(s => s.waterPending)) p.explain = (p.explain || []).concat([waterWaitWords(null)]);
+        const there = d.type === "embark" ? "the cruise terminal" : d.type === "port" ? "the ship" : "the " + ((E.MODES[d.mode] || E.MODES.flight).word);
+        words.push(E.fin(setOff) && setOff < p.endBy ? `The day is yours until ${E.clock(setOff)}.` : win.hard ? `The day is yours: be back at ${there} by ${E.clock(p.endBy)}.` : `The day is yours until ${E.clock(p.endBy)}.`);
+        p.explain = (p.explain || []).concat([words.join(" ")]); return; }
       let why = "";
       // On a day the traveler made their own, the free time is theirs: no reasons why the app didn't add a trip out.
       if (far && !d.own) why = far.need > free ? ` ${far.s.name} needs about ${hm(far.need)} there and back with the visit, more than the time left.`
@@ -7263,6 +7378,9 @@ if (typeof module !== "undefined") module.exports = KEngine;
   // The ONE reading of a place's hours for a date, from every field it has: the map's opening_hours (exact syntax) or
   // written hours, then its closed-days note. ctx: { holiday, prevHoliday, lat, lng, offset }.
   // Answer: { known, closed, spans, last, src, why, seasonChange, allDay }.
+  // Written words for "open at every hour" (an open place's guide): any time, open all the time, open at all hours. A
+  // remark after them may not hold a time or a closing: "Any time, gates close at 8 pm" is read as written hours.
+  E.anyHour = h => { const m = /^\s*(any ?time|open all the time|open at all hours)\s*(?:[;,.(]\s*(.*))?$/i.exec(String(h || "")); return !!m && !/\d|clos|shut|gate|lock|until|\btill\b|sunset|dusk|dark/i.test(m[2] || ""); };
   E.isOsmHours = h => /^\s*(24\/7|((\d{4}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|Mo|Tu|We|Th|Fr|Sa|Su|PH|SH|week|easter)\b[^;]*?\s)?\(?(\d\d:\d\d|sunrise|sunset|dawn|dusk|off|closed)\b)/.test(String(h || "")) && !/\b(am|pm|daily|closed (?:on )?(?:mon|tue|wed|thu|fri|sat|sun)|to|until|and)\b|[–—]/i.test(String(h || ""));
   // ---------- hours checked against the place's own website (part 1c's list) ----------
   // The checked entry for a place: the same name (or one of its other names) in the same town, or the same spot on the
@@ -7322,6 +7440,11 @@ if (typeof module !== "undefined") module.exports = KEngine;
     const chk = ctx.checked !== false && E.checkedHoursFor(place, ctx.city);
     if (chk) { const r = E.readCheckedHours(chk, iso, ctx); if (r.known || !r.syntax) return r; }
     const h = String((place && place.hours) || "").trim(), cl = String((place && place.closed) || "").trim();
+    // Hours a guide writes in words as "any time" (a village, an old town's lanes, a harbor) are open at every hour: the
+    // guide's own words, never a condition to check (R-14, E113, Dec 17 2026: read as one, two villages, a row of
+    // windmills and a harbor were planned 9:00 am-5:00 pm as "hours not confirmed, check before you go"). Words only:
+    // the map's "24/7" keeps the placeholder rule below. Day rules (holidays, prayer times) still apply after.
+    if (E.anyHour(h) && !E.isOsmHours(h) && !cl) return { known: true, allDay: true, spans: [[0, 1440]], src: "guide", why: "" };
     // "00:00-00:00", "00:00-24:00" or "24/7" on the map is often a placeholder (an open ground, or a mapper's guess):
     // read as open all day only for places that have no gate.
     if (/^(24\/7|(Mo-Su\s*)?00:00-(00|24):00|open 24 hours|24 ?h(ou)?rs?|always open)$/i.test(h)) return { known: !!ctx.openAir, allDay: true, spans: [[0, 1440]], src: "OpenStreetMap", why: ctx.openAir ? "" : "the map says open round the clock, which for a place with a door is usually a placeholder" };
@@ -8420,6 +8543,16 @@ function depLine(o, start, endBy, back, slack, fitDep) {
   if (back && KEngine.fin(endBy)) { const ok = safeDeps(o, endBy, slack); if (ok.length) t += ` <b>Last safe departure back: ${fmt(ok[ok.length - 1].t)}.</b>`; }
   return t;
 }
+// R-49 (E111, Dec 17): a ride back timed on a departure carries in its minutes the time left after it, up to the back-by
+// (the engine keeps that spare in the ride, so the countdown and the safety guard keep their margin). The screens say the
+// ride as it is: its minutes end when that departure gets the traveler there, the row after it arrives then, and the rest
+// is said as time to spare (Rome ship day: "Train · 2 h 58 min" and "ARRIVE 7:40 pm" for a train way in at 6:34 pm, its
+// own choice reading "1 h 47 min · leave by 4:47 pm"). The time it gets there: the leave time it was fitted on plus its
+// own door-to-door minutes; null for a ride not timed on a departure.
+const rideGetsIn = leg => leg && leg.slack > 0 && leg.min > leg.slack && KEngine.fin(leg.fitLeave) && KEngine.fin(leg.fitDep) ? leg.fitLeave + leg.min - leg.slack : null;
+// A ride's minutes as shown on a screen (leaving at `start`, the item's own time): to the time it gets there when timed
+// on a departure, else its planned minutes.
+const rideShownMin = (leg, start) => { const a = rideGetsIn(leg); return a != null && KEngine.fin(start) && a >= start ? a - start : leg.min; };
 // How to pay on a public ride, from the city's guide (only where the guide says so; nothing is assumed for other cities).
 const payNote = o => { if (!o || o.mode === "ferry") return ""; let c = null; try { c = cityFor(day()); } catch (e) {} return c && c.ridePay ? " " + esc(c.ridePay) : ""; };
 // The ride's own steps (a line mapped on the map, a ferry from its pier), the guide's words beside it, and why a choice
@@ -8451,7 +8584,7 @@ function deadlineWord(d) {
   if (t === "departure") return m === "flight" ? "your flight" : m === "train" ? "your train" : m === "car" ? "your coach" : "your departure";
   return "the time you set to be back";
 }
-function rideDetail(leg, start, endBy) {
+function rideDetail(leg, start, endBy, last) {
   // A ride with no choices (a walk back to the ship) says its spare time too: 24 min for 0.4 mi read as a mistake (failure
   // map, Nov 22).
   if (!leg.choices && !leg.transit) return (leg.slack ? `<span class="sub ridesub">Includes ${dur(leg.slack)} spare before ${deadlineWord(day())}.</span>` : "") + rideExtra(leg);
@@ -8461,7 +8594,8 @@ function rideDetail(leg, start, endBy) {
   // the departure they belong to, never as the traveler's own train.
   const ex = leg.otherDep || null, exFrom = ex ? `The line and stops at your time may differ from this way, ${KEngine.fin(ex.own) ? "which the timetable lists for " + fmt(ex.own) : "one the timetable lists"}: ` : "", exTo = ex ? " Check the departure before you go." : "";
   const how = o && o.access && o.egress ? `${exFrom}${o.access.how === "walk" ? "Walk" : "Taxi"} ${dur(o.access.min)} to ${esc(o.from || "the " + (o.mode === "ferry" ? "pier" : "station"))}${ev}. ${ride}, then ${o.egress.how === "walk" ? "walk" : "taxi"} ${dur(o.egress.min)}${o.to && !(o.steps && o.steps.length) ? " from " + esc(o.to) : ""}.${o.operator ? " " + esc(o.operator) + "." : ""}${o.hours ? " Hours: " + esc(o.hours) + "." : ""}${o.fare ? " Fare: " + esc(o.fare) + "." : ""}${exTo} Times include waiting and boarding.${payNote(o)}` : leg.mode === "walk" ? "" : rideOnce(leg.kind === "ferry" ? "Boats keep their own timetable: check the next sailing at the pier." : leg.kind === "train" || leg.kind === "bus" ? "Time includes getting to the station and the wait." : "By road, with time for traffic.");
-  const fall = depLine(o, start, endBy, leg.lastMile, leg.slack, leg.fitDep) + (leg.slack ? ` Includes ${dur(leg.slack)} spare before ${deadlineWord(day())}.` : "") + (leg.lastMile && o ? ` <b>If you miss it:</b> a taxi takes about ${dur(leg.road)}.` : "");
+  const gets = last ? rideGetsIn(leg) : null, spare = gets != null && KEngine.fin(endBy) && endBy >= gets ? ` It gets you there about ${fmt(gets)}, with ${dur(endBy - gets)} to spare before ${fmt(endBy)}.` : leg.slack ? ` Includes ${dur(leg.slack)} spare before ${deadlineWord(day())}.` : "";
+  const fall = depLine(o, start, endBy, leg.lastMile, leg.slack, leg.fitDep) + spare + (leg.lastMile && o ? ` <b>If you miss it:</b> a taxi takes about ${dur(leg.road)}.` : "");
   const note = rideNotice && rideNotice.key === leg.key ? `<span class="ridenote">${rideNotice.text}${rideNotice.undo != null ? ` <button class="linkbtn" data-act="rideundo">Undo</button>` : ""}${rideNotice.force ? ` <button class="linkbtn" data-act="rideforce">${esc(rideNotice.forceText)}</button>` : ""}</span>` : "";
   // One tap per way to go, in the transport colors, each with its time (and fare when the timetable gives one).
   // A time no timetable confirms reads as one ("about"), never as a fact (Richard, Nov 22: a ferry shown at "2 h 4 min").
@@ -13711,7 +13845,8 @@ function itineraryText() {
         if (freeOn && !freeDone && k === lastAshoreIdx(plan) + 1) { freeDone = true; out.push(`   ${fmt(F.leaveBy - F.left)}  Free time until ${fmt(F.leaveBy)}`); }
         if (it.type === "travel") return;
         const nm = it.type === "meal" ? it.meal.label + ": " + it.place.name : it.type === "start" || it.type === "end" ? it.label : (it.place.along ? "On the way: " : it.place.bonus ? "Optional: " : "") + it.place.name;
-        out.push(`   ${it.type === "end" && freeOn ? "by " + fmt(F.endBy) : fmt(it.time)}  ${nm}`);
+        const pv = plan.items[k - 1], getsIn = it.type === "end" && pv && pv.type === "travel" ? rideGetsIn(pv.leg) : null; // R-49 (E111)
+        out.push(`   ${it.type === "end" && freeOn ? "by " + fmt(F.endBy) : fmt(getsIn != null && getsIn <= it.time ? getsIn : it.time)}  ${nm}`);
       });
     } else if (!noShore(d)) out.push("   (guide not built yet)");
     out.push("");
@@ -14099,21 +14234,32 @@ function cardSpotOf(id, self) {
   const cards = [...document.querySelectorAll("#view .sitesmain [data-card]")].filter(cardShown), k = cards.indexOf(el);
   const ref = self ? el : cards[k + 1] || cards[k - 1] || el, rid = ref.dataset.card, top = ref.getBoundingClientRect().top;
   if (!self) spotRef = rid;
+  // Where this keeper left the list. It runs right after a redraw and once more a frame later; a list scrolled in
+  // between by anything else (a scroll with no touch to it, the app's own scroll) is where it was taken, and the old
+  // place is not put back (R-28, Dec 17 release check, Vienna: a card scrolled to was pulled 776 px back to the top
+  // a frame after a redraw). The other screens' keeper does the same (touchSpot). A list made shorter at its end,
+  // which moves the scroll by itself, is not such a scroll.
+  let leftAt = null, madeAt = null;
   return () => { // returns how far the card is still off its place (0 when kept)
     if (gen !== spotGen) return 0;
     const nx = [...document.querySelectorAll(`#view .sitesmain [data-card="${CSS.escape(rid)}"]`)].find(cardShown); if (!nx) return 0;
-    const dy = nx.getBoundingClientRect().top - top; if (Math.abs(dy) < 1) return 0;
-    // More than a screen away is not "the card moved a little": the card kept is not where the traveler is looking any
-    // more (a redraw put it elsewhere, or the traveler scrolled). Chasing it flung the list 870-2,200 px (R-28, Nov 28 live).
-    if (Math.abs(dy) > innerHeight) return 0;
     // The panel the card really scrolls in (on tablets the list's own pane); the page only when no panel scrolls.
     let pane = nx.parentElement; while (pane && pane !== document.body && !(pane.scrollHeight > pane.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(pane).overflowY))) pane = pane.parentElement;
-    const scrollIt = d => { if (pane && pane !== document.body) pane.scrollTop += d; else window.scrollBy(0, d); };
+    const inPane = !!pane && pane !== document.body, at = () => inPane ? pane.scrollTop : scrollY;
+    const end = () => inPane ? pane.scrollHeight - pane.clientHeight : document.documentElement.scrollHeight - innerHeight;
+    if (madeAt == null) madeAt = at();
+    else if (Math.abs(at() - leftAt) > 1 && Math.abs(at() - madeAt) > 1 && !(at() < leftAt && at() >= end() - 1) && window.__kairoutePlant !== "chase") return 0;
+    const dy = nx.getBoundingClientRect().top - top; if (Math.abs(dy) < 1) { leftAt = at(); return 0; }
+    // More than a screen away is not "the card moved a little": the card kept is not where the traveler is looking any
+    // more (a redraw put it elsewhere, or the traveler scrolled). Chasing it flung the list 870-2,200 px (R-28, Nov 28 live).
+    if (Math.abs(dy) > innerHeight) { leftAt = at(); return 0; }
+    const scrollIt = d => { if (inPane) pane.scrollTop += d; else window.scrollBy(0, d); };
     scrollIt(dy);
     // Near the end of the list the page may be too short to scroll that far (a card above got shorter): the list keeps
     // room at its end for the rest of the visit, so the card still stays under the finger (Nov 23, Nassau, 25 px).
     const left = nx.getBoundingClientRect().top - top;
     if (left > 1) { listRoom += Math.ceil(left); placeRoom(); scrollIt(nx.getBoundingClientRect().top - top); }
+    leftAt = at();
     return nx.getBoundingClientRect().top - top;
   };
 }
@@ -14950,7 +15096,7 @@ function renderPlan(d) {
     if (it.type === "start") return `<div class="${cls}">${tcell(it)}<div class="rail"><div class="dot start">S</div></div><div class="what"><div class="nm">${esc(it.label)}</div>${planNote(it.place.note, plan) ? `<div class="sub">${esc(planNote(it.place.note, plan))}</div>` : ""}${plan.w.notes.map(t => planNote(t, plan)).filter(Boolean).map(t => `<div class="sub">${esc(t)}</div>`).join("")}</div></div>`;
     if (it.type === "travel") {
       const m = it.leg.mode, k = legKind(it.leg), freeHere = !freeShown && freeCard && idx === freeAt ? (freeShown = true, freeCard) : ""; // before the first of the rides back (to the pier, then the boat)
-      return freeHere + mealFree(idx + 1, it) + stopFree(idx + 1, it) + `<div class="tl leg ${m} k-${k}${it.leg.choices ? " ridecho" : ""}" data-kind="${k}"><div class="time"></div><div class="rail"></div><div class="what">${legIcon(k)}<span>${it.leg.km < 0.1 ? "Next door" : `<b>${esc(it.leg.how)}</b> · ${dur(it.leg.min)} · ${distTxt(it.leg.km)}`}${rideDetail(it.leg, it.time, plan.w && plan.w.endBy)}${it.leg.km < 0.1 ? "" : mapsGo(it.leg, pv && pv.place, nx && nx.place)}</span></div></div>`;
+      return freeHere + mealFree(idx + 1, it) + stopFree(idx + 1, it) + `<div class="tl leg ${m} k-${k}${it.leg.choices ? " ridecho" : ""}" data-kind="${k}"><div class="time"></div><div class="rail"></div><div class="what">${legIcon(k)}<span>${it.leg.km < 0.1 ? "Next door" : `<b>${esc(it.leg.how)}</b> · ${dur(nx && nx.type === "end" ? rideShownMin(it.leg, it.time) : it.leg.min)} · ${distTxt(it.leg.km)}`}${rideDetail(it.leg, it.time, plan.w && plan.w.endBy, nx && nx.type === "end")}${it.leg.km < 0.1 ? "" : mapsGo(it.leg, pv && pv.place, nx && nx.place)}</span></div></div>`;
     }
     if (it.type === "fixed") return (!freeShown && freeCard && idx === freeAt ? (freeShown = true, freeCard) : "") + `<div class="${cls}">${tcell(it)}<div class="rail"><div class="dot fixed">H</div></div><div class="what">${it.free ? `<div class="nm">Free time until ${fmt(it.time + it.free)}</div><div class="sub">Breakfast, coffee or a last walk nearby. Then ${esc(it.place.name.replace(/^C/, "c"))} (${dur(it.bags)}).</div>` : `<div class="nm">${esc(it.place.name)}</div><div class="sub">${dur(it.place.minutes)}</div>`}</div></div>`;
     if (it.type === "meal") {
@@ -14986,7 +15132,8 @@ ${partsList(s, it.time)}${stopLiveNotes(it, d)}</div></div>`;
     if (it.type === "end") {
       const spare = plan.endBy - plan.end;
       // Back at the ship said plainly: the time back, how long before all aboard, and the rule behind it.
-      const byEnd = freeOn ? `<div class="time"><span class="ta">By</span><span class="tt ar">${fmt(F.endBy)}</span></div>` : tcell(it);
+      const getsIn = pv && pv.type === "travel" ? rideGetsIn(pv.leg) : null; // R-49 (E111): the ride's own arrival, not the end of its spare
+      const byEnd = freeOn ? `<div class="time"><span class="ta">By</span><span class="tt ar">${fmt(F.endBy)}</span></div>` : tcell(getsIn != null && getsIn <= it.time ? Object.assign({}, it, { time: getsIn }) : it);
       return (freeShown ? "" : (freeShown = true, freeCard)) + `<div class="${cls}">${byEnd}<div class="rail"><div class="dot start">${it.place ? "E" : "✓"}</div></div><div class="what"><div class="nm">${esc(it.label)}</div>
       <div class="sub">${d.type === "port" && d.allAboard ? `The ship's official all aboard is ${fmt(shipToPort(d, d.allAboard))}. Kairoute plans you back at least ${dur(plan.w.buffer || 45)} before it.` :
         spare > 10 && !freeOn ? dur(spare) + " to spare." : ""}</div>
@@ -18705,8 +18852,12 @@ if (typeof window !== "undefined") window.__kairouteJudged = { is: judgedIs, who
 // ======================================================================================================
 
 // ---------- 1. Opening hours ----------
+// Open air: its kind or name says an open place (a square, a park, a street, a harbor...) and nothing in it says a door.
+// A lighthouse is not a house (R-14, E113, Dec 17 2026: a harbor "and lighthouse" was read as a place with a door and
+// unknown hours, "planned 9:00 am-5:00 pm, check before you go", while its guide says "Any time").
 const OPEN_AIR_RE = /square|plaza|piazza|park|garden|hill|neighbo|street|promenade|old town|quarter|district|beach|viewpoint|harbou?r|waterfront|bridge|canal|walk|market street|boulevard|avenue|fountain|monument|statue/i;
-const isOpenAir = s => !!s && OPEN_AIR_RE.test((s.category || "") + " " + (s.name || "")) && !/museum|gallery|palace|castle|castel|chateau|fort|church|cathedral|basilica|chapel|mosque|synagogue|temple|monaster|abbey|library|tower|house|hall|theat|tomb/i.test((s.category || "") + " " + (s.name || ""));
+const DOOR_RE = /museum|gallery|palace|castle|castel|chateau|fort|church|cathedral|basilica|chapel|mosque|synagogue|temple|monaster|abbey|library|tower|house|hall|theat|tomb/i;
+const isOpenAir = s => { if (!s) return false; const t = (s.category || "") + " " + (s.name || ""); return OPEN_AIR_RE.test(t) && !DOOR_RE.test(t.replace(/lighthouses?/gi, " ")); };
 // ONE reading of hours (Nov 22 2026, "make opening hours and closed days reliable"): the engine's reader (part 2b:
 // the map's hours, written hours, closed-days notes, seasons, sunset) and its calendar rules (part 2c: public
 // holidays, the Sabbath, prayer times, Sunday services), with the place's own country, holidays and clock. The list,
@@ -19127,10 +19278,10 @@ function alarmState(d, plan, opt) {
     // No stop at all (straight from the airport to the ship): from the start (or the top of a cable car ridden up), on the
     // plan's own ride with its extra time (Nov 21, Bahamas test trip: "leave by 1:43" from a 47-min estimate while the plan's ride was 1 h with the extra).
     // From the bags left in storage (no stop after them): the place is named, never the step ("From Leave your bags in ...").
-    if (j >= 0 && its[j].place && KEngine.fin(its[j].place.lat)) { from = its[j].type === "fixed" && its[j].head && /bags/i.test(its[j].place.name || "") ? Object.assign({}, its[j].place, { name: "the luggage storage" }) : its[j].place; let m = 0, how = "", line = null; // (line: the timetabled ride the words name, so its own name is said as written)
-      for (let k = j + 1; k < its.length; k++) { const it = its[k]; if (it.type === "travel") { m += it.leg.min || 0; if (!how && it.leg.how) { how = it.leg.how; line = it.leg.transit || null; } }
+    if (j >= 0 && its[j].place && KEngine.fin(its[j].place.lat)) { from = its[j].type === "fixed" && its[j].head && /bags/i.test(its[j].place.name || "") ? Object.assign({}, its[j].place, { name: "the luggage storage" }) : its[j].place; let m = 0, how = "", line = null, getsIn = null; // (line: the timetabled ride the words name, so its own name is said as written)
+      for (let k = j + 1; k < its.length; k++) { const it = its[k]; if (it.type === "travel") { m += it.leg.min || 0; if (!how && it.leg.how) { how = it.leg.how; line = it.leg.transit || null; } if (its[k + 1] && its[k + 1].type === "end") getsIn = rideGetsIn(it.leg); }
         else if (it.type === "fixed" && !/bags/i.test((it.place && it.place.name) || "")) m += (it.place && it.place.minutes) || 0; else if (it.type === "fixed" || it.type === "end") break; }
-      const lt = legTo(from, target); leg = /street route/.test(lt.src || "") && lt.min > m ? lt : { min: m, how: how || lt.how, transit: line || lt.transit, src: "the day plan's own ride back" }; } }
+      const lt = legTo(from, target); leg = /street route/.test(lt.src || "") && lt.min > m ? lt : { min: m, how: how || lt.how, transit: line || lt.transit, src: "the day plan's own ride back", getsIn }; } }
   // One return time, the same before and on the day: the latest safe time back (the plan's cushion before all aboard),
   // never the plan's own finish, which moves whenever stops are added or removed. On the day it counts down from
   // wherever the traveler really is.
@@ -19251,7 +19402,7 @@ function alarmTick() {
     // so a page holding the countdown never settled (Choose sights, steady-screens check, 2.8 s).
     const kept = new Map(), T = e => e && { get textContent() { return kept.has(e) ? kept.get(e) : e.textContent; }, set textContent(v) { kept.set(e, String(v)); }, get hidden() { return e.hidden; }, set hidden(v) { if (e.hidden !== !!v) e.hidden = !!v; }, set className(v) { if (e.className !== v) e.className = v; } }, cls = (e, c, on) => { if (e && e.classList.contains(c) !== !!on) e.classList.toggle(c, !!on); };
     const el = T(document.getElementById("cdBig")), sub = T(document.getElementById("cdSub")), msg = T(document.getElementById("cdMsg")), srcEl = T(document.getElementById("cdSrc"));
-    const fromTxt = st.src === "GPS" ? "where you are" : st.from.name, legTxt = `${st.leg.transit ? st.leg.how : st.leg.how.toLowerCase()} ${dur(st.leg.min)}`;
+    const fromTxt = st.src === "GPS" ? "where you are" : st.from.name, legTxt = cardRide(st);
     const word = d.type === "port" ? `Be back at the ship by ${fmt(st.backBy)} at the latest, ${dur(shipToPort(d, d.allAboard) - st.backBy)} before all aboard (${d.allAboard}).` : d.type === "embark" ? `${boardAt(d) != null ? `Boarding time ${fmt(boardAt(d))}, all aboard` : "All aboard"} ${d.allAboard}. Be at the terminal by ${fmt(st.backBy)}.` : `${MODES[d.mode].label} at ${d.time}. Be at ${st.point.name} by ${fmt(st.backBy)}.`;
     const R = st.ride, dest = d.type === "departure" ? st.point.name : "the ship";
     const rideTxt = !R ? "" : R.none ? `No ${R.word}${R.where ? " from " + R.where : ""} gets you to ${dest} in time any more. Take a taxi now: about ${dur(R.taxiMin)} by road${R.fare ? `, roughly ${R.sym}${R.fare[0]}–${R.fare[1]} (agree the fare first)` : ""}.`
@@ -19419,6 +19570,10 @@ function camSheet() {
 }
 if (typeof document !== "undefined") document.addEventListener("change", e => { if (e.target && e.target.id === "camFile" && e.target.files && e.target.files[0]) camLookup(e.target.files[0]); });
 function liveAfterRender() { try { camButton(); alarmTick(); shipMount(); if (gt && !document.getElementById("gtSheet")) gtSheet(); } catch (e) { console.warn("live", e); } }
+// The countdown's ride, in words: its kind and minutes. A ride back timed on a departure says its own minutes from the
+// leave-by to the time it gets there, never the time to the back-by its spare runs to (R-49, E111).
+function cardRide(st) { const L = st.leg, own = KEngine.fin(L.getsIn) && st.leaveBy != null && L.getsIn >= st.leaveBy ? L.getsIn - st.leaveBy : L.min;
+  return `${L.transit ? L.how : L.how.toLowerCase()} ${dur(own)}`; }
 // Test hooks for the safety net (tools/live-check.cjs): point the app at a stand-in server, load a forecast,
 // read what each day's plan did with hours, weather and crowds, and count the alerts raised.
 if (typeof window !== "undefined") window.__kairouteLiveTest = {
@@ -19433,7 +19588,7 @@ if (typeof window !== "undefined") window.__kairouteLiveTest = {
   replan: (i, o) => { trip.active = i; return replanNow(trip.days[i], o || {}); },
   render: () => render(),
   wxFor: i => { const d = trip.days[i]; return wxFor(d, cityFor(d)); },
-  alarm: i => { const d = trip.days[i], p = buildPlan(d); if (!p || !p.items) return null; const st = alarmState(d, p); return { now: st.now, leaveBy: st.leaveBy, backBy: st.backBy, live: liveOn(d), src: st.src, from: st.from.name, alerts: liveAlertLog.length }; },
+  alarm: i => { const d = trip.days[i], p = buildPlan(d); if (!p || !p.items) return null; const st = alarmState(d, p); return { now: st.now, leaveBy: st.leaveBy, backBy: st.backBy, live: liveOn(d), src: st.src, from: st.from.name, alerts: liveAlertLog.length, ride: st.leg ? cardRide(st) : null }; },
   siteIdByName: (i, re) => { const s = allSites(cityFor(trip.days[i])).find(x => new RegExp(re).test(x.name)); return s ? s.id : null; },
   bookCount: i => { const p = buildPlan(trip.days[i]); return p && !p.error ? p.items.filter(x => x.type === "stop" && !x.place.along && !x.place.bonus && bookAhead(x.place)).length : 0; },
   // The ride back: where the plan's last leg starts and ends, a timetable to put on it, and the countdown's view of it.
@@ -19444,7 +19599,7 @@ if (typeof window !== "undefined") window.__kairouteLiveTest = {
     return p.items.map((it, k) => it.type === "travel" && it.leg.mode !== "walk" ? { k, from: p.items[k - 1].place.name, to: p.items[k + 1].place.name, key: pairKey(p.items[k - 1].place, p.items[k + 1].place) + "|" + wd, how: it.leg.how, kind: legKind(it.leg), far: hav(p.items[k - 1].place, p.items[k + 1].place) >= 4 } : null).filter(Boolean); },
   geo: () => ({ fresh: geoFresh(), age: geoPos && Date.now() - geoPos.at, acc: geoPos && geoPos.acc, watching: liveGeo != null, guideWatch: geoWatch != null, asking: geoAsking, perm: geoPerm }),
   addTransit: (k, opts) => { transitMem[k] = { opts, t: Date.now(), v: TRANSIT_V }; nearGen++; },
-  ride: i => { const d = trip.days[i], p = buildPlan(d); if (!p || !p.items) return null; const st = alarmState(d, p), r = st.ride; return { leaveBy: st.leaveBy, src: st.src, ride: r && { next: r.next && r.next.t, last: r.last && r.last.t, planned: r.planned && r.planned.t, missed: r.missed, none: r.none, other: !!r.other, where: r.where, extra: r.extra, taxiMin: r.taxiMin, fare: r.fare } }; },
+  ride: i => { const d = trip.days[i], p = buildPlan(d); if (!p || !p.items) return null; const st = alarmState(d, p), r = st.ride; return { leaveBy: st.leaveBy, src: st.src, ride: r && { next: r.next && r.next.t, last: r.last && r.last.t, planned: r.planned && r.planned.t, arrives: r.planned ? r.planned.t - r.planned.lead + r.planned.dur : null, missed: r.missed, none: r.none, other: !!r.other, where: r.where, extra: r.extra, taxiMin: r.taxiMin, fare: r.fare } }; },
   siteLL: i => { const p = buildPlan(trip.days[i]), s = p.items.find(x => x.type === "stop" && !x.place.along).place; return { name: s.name, lat: s.lat, lng: s.lng }; }
 };
 // ---------- The street map's drawing layer ----------
@@ -21238,10 +21393,10 @@ if (typeof window !== "undefined") addEventListener("keydown", e => { if (e.key 
 const PRINT_LOGO = '<svg viewBox="0 0 64 64" width="44" height="44" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#12253C"/><g transform="translate(32,32) scale(0.4629) translate(-52.5,-50.875)"><rect x="14" y="8" width="17" height="84" rx="8.5" fill="#F7F5F0"/><path d="M34,52 L77,88" stroke="#F7F5F0" stroke-width="17" stroke-linecap="round" fill="none"/><circle cx="45.5" cy="41" r="4.2" fill="#F0643A"/><circle cx="52.67" cy="34.83" r="4.2" fill="#F0643A"/><circle cx="59.83" cy="28.67" r="4.2" fill="#F0643A"/><circle cx="67" cy="22.5" r="4.2" fill="#F0643A"/><circle cx="77" cy="15" r="9" fill="none" stroke="#F0643A" stroke-width="5.5"/></g></svg>';
 const printDate = (iso, opt) => { if (!iso) return ""; try { return new Date(iso + "T12:00:00").toLocaleDateString("en-US", opt || { weekday: "long", month: "long", day: "numeric", year: "numeric" }); } catch (e) { return iso; } };
 // How to get to the next stop, short and plain.
-function printLeg(leg, endBy) {
+function printLeg(leg, endBy, start, last) {
   if (!leg || leg.km < 0.1) return "";
-  const k = legKind(leg), o = leg.transit;
-  let t = `<b>${esc(leg.how)}</b>, ${dur(leg.min)}${leg.mode === "walk" ? ` (${distTxt(leg.km)})` : ""}`;
+  const k = legKind(leg), o = leg.transit, gets = last ? rideGetsIn(leg) : null; // R-49 (E111): a ride back timed on a departure, said as it is
+  let t = `<b>${esc(leg.how)}</b>, ${dur(last ? rideShownMin(leg, start) : leg.min)}${leg.mode === "walk" ? ` (${distTxt(leg.km)})` : ""}`;
   if (o) {
     const parts = [];
     if (o.from) parts.push(`${o.access && o.access.how === "walk" ? "walk" : "taxi"} ${dur((o.access && o.access.min) || 0)} to ${esc(o.from)}`);
@@ -21250,11 +21405,14 @@ function printLeg(leg, endBy) {
     if (parts.length) t += `: ${parts.join(", ")}`;
     if (leg.lastMile) t += `. If you miss it, a taxi takes about ${dur(leg.road || leg.min)}`;
   }
-  if (leg.slack) t += `. Includes ${dur(leg.slack)} spare`;
+  if (gets != null && KEngine.fin(endBy) && endBy >= gets) t += `. It gets you there about ${fmt(gets)}, with ${dur(endBy - gets)} to spare before ${fmt(endBy)}`;
+  else if (leg.slack) t += `. Includes ${dur(leg.slack)} spare`;
   return `<tr class="pleg k-${k}"><td></td><td></td><td>${t}.</td></tr>`;
 }
 // A stop's ticket note, when it says to book ahead (timed entry, reservations, sells out).
 const printBook = s => { const t = String((s && s.tickets) || "").trim(); return t && /book|advance|reserv|timed|sell|online|ahead/i.test(t) ? t.length > 180 ? t.slice(0, 177).replace(/\s+\S*$/, "") + "…" : t : ""; };
+// Checks read one day's printed page (tools/ways/next-departure-check.cjs).
+if (typeof window !== "undefined") window.__kairoutePrintDay = i => printDay(trip.days[i], i);
 function printDay(d, i) {
   const n = trip.days.indexOf(d) + 1, head = `<div class="pdhead"><div class="pdnum">Day ${n}</div><div><h2>${esc(placeLabel(d) || "Day " + n)}</h2><div class="pddate">${esc(printDate(d.date))} · ${esc(typeInfo(d.type).short)}</div></div></div>`;
   if (d.type === "sea") return `<section class="pday sea">${head}<p>A day at sea. Nothing to plan ashore.</p></section>`;
@@ -21272,11 +21430,19 @@ function printDay(d, i) {
   if (fixedTitle(d) && plan.w.tail.length) { try { const st = alarmState(d, plan, { before: true }); if (st && st.leaveBy != null) keys.push(["Leave by", `<b>${fmt(st.leaveBy)}</b>${st.from && st.from.name ? ` from ${esc(st.from.name)}` : ""}`]); keys.push([d.type === "port" ? "Back at the ship by" : "Be there by", fmt(plan.endBy)]); } catch (e) {} }
   else keys.push(["Sightseeing", `${fmt(plan.start)} to ${fmt(plan.endBy)}`]);
   let k = 0;
-  const rows = plan.items.map((it, idx) => {
+  // Free time before the way back, as on the Day plan (R-49, E111: the printed page had the ship reached at 1:59 pm on a
+  // train it said leaves at 4:55 pm, because the way back was printed straight after lunch): the free time sits after the
+  // last stop or meal, the way back starts when it ends, and the end row is the time to be back by.
+  const F = dayFacts(d, plan), freeOn = F && F.left >= 30 && !(plan.dropped || []).length && !(plan.w && plan.w.straight), freeAt = lastAshoreIdx(plan) + 1;
+  const freeShift = freeOn && plan.items[freeAt] && KEngine.fin(plan.items[freeAt].time) && F.leaveBy > plan.items[freeAt].time ? F.leaveBy - plan.items[freeAt].time : 0;
+  const freeRow = freeOn ? `<tr class="pfree"><td class="pt">${fmt(F.leaveBy - F.left)}</td><td class="pt">${fmt(F.leaveBy)}</td><td><span class="pmark">+</span><b>Free time: ${dur(F.left)}</b><div class="psub">Leave by ${fmt(F.leaveBy)} to be back by ${fmt(F.endBy)}.</div></td></tr>` : "";
+  const rows = plan.items.map((it0, idx) => {
+    const it = freeShift && idx >= freeAt && it0.type !== "end" && it0.type !== "evening" ? Object.assign({}, it0, { time: it0.time + freeShift }) : it0, pre = freeOn && idx === freeAt ? freeRow : "";
     const len = it.type === "meal" || it.type === "evening" ? (it.meal && it.meal.len) || 0 : it.type === "stop" || it.type === "fixed" ? (it.place && it.place.minutes) || 0 : 0;
-    const arr = it.type === "start" ? "" : fmt(it.time), lv = it.type === "end" || it.type === "evening" ? "" : it.type === "start" ? fmt(it.time) : len >= 5 ? fmt(it.time + len) : "";
-    const row = (cls, mark, body) => `<tr class="${cls}"><td class="pt">${arr}</td><td class="pt">${lv}</td><td><span class="pmark">${mark}</span>${body}</td></tr>`;
-    if (it.type === "travel") return printLeg(it.leg, plan.endBy);
+    const getsIn = it.type === "end" && plan.items[idx - 1] && plan.items[idx - 1].type === "travel" ? rideGetsIn(plan.items[idx - 1].leg) : null;
+    const arr = it.type === "start" ? "" : it.type === "end" && freeOn ? "by " + fmt(F.endBy) : fmt(getsIn != null && getsIn <= it.time ? getsIn : it.time), lv = it.type === "end" || it.type === "evening" ? "" : it.type === "start" ? fmt(it.time) : len >= 5 ? fmt(it.time + len) : "";
+    const row = (cls, mark, body) => `${pre}<tr class="${cls}"><td class="pt">${arr}</td><td class="pt">${lv}</td><td><span class="pmark">${mark}</span>${body}</td></tr>`;
+    if (it.type === "travel") return pre + printLeg(it.leg, plan.endBy, it.time, !!(plan.items[idx + 1] && plan.items[idx + 1].type === "end"));
     if (it.type === "start") return row("pstart", "S", `<b>${esc(it.label)}</b>`);
     if (it.type === "end") return row("pend", it.place ? "E" : "✓", `<b>${esc(it.label)}</b>${d.type === "port" && d.allAboard ? `<div class="psub">All aboard ${esc(d.allAboard)}. The plan leaves a safety margin before it.</div>` : ""}`);
     if (it.type === "fixed") return row("pfixed", "H", `<b>${esc(it.place.name)}</b>${it.free ? `<div class="psub">Free time until ${fmt(it.time + it.free)}, then collect your bags.</div>` : ""}`);
@@ -21292,7 +21458,7 @@ function printDay(d, i) {
       const sub = [s.along ? "" : dur(s.minutes), s.mustSee ? "Must-see" : "", it.wait && it.opens != null ? `opens ${KEngine.fin(it.opens) ? fmt(it.opens) : esc(it.opens)}` : ""].filter(Boolean).join(" · ");
       return row(s.bonus || s.along ? "pstop popt" : "pstop", mark, `${it.area ? `<div class="psub"><b>${esc(areaHead(it))}</b></div>` : ""}<b>${esc(tag + (s.areaRest ? "The rest of " + s.name : s.name))}</b>${sub ? `<div class="psub">${sub}</div>` : ""}${bk ? `<div class="pbook">Book ahead: ${esc(bk)}${(u => u ? ` Official tickets: ${esc(u)}` : "")(tixPrint(s, d))}${tixDone(d, s) ? " (booked)" : ""}</div>` : ""}`);
     }
-    return "";
+    return pre;
   }).join("");
   const notes = [plan.dropped.length ? `Didn't fit this day: ${plan.dropped.map(s => esc(s.name)).join(", ")}.` : "", estLine(d) ? esc(estLine(d)) : ""].filter(Boolean);
   return `<section class="pday">${head}
@@ -21449,8 +21615,12 @@ if (typeof window !== "undefined") window.__kairouteReady = { state: i => readyS
     return pl.items.filter(x => x.type === "stop" || x.type === "meal" || x.type === "evening").map(x => fmt(x.time) + " " + (x.type === "stop" ? "" : (x.meal && x.meal.label || x.type) + ": ") + (x.place && x.place.name) + " " + (x.type === "stop" ? x.place.minutes : x.meal ? x.meal.len : "") + "m").join(" > ") + " || " + ((pl.engine2 && pl.engine2.explain) || []).join(" / "); },
   // R-43 checks (tools/ui/heart-check.cjs): new guide data on the locked days' places, a heart as an older build saved it,
   // the traveler's change of a day's start, and every day's plan with one day's heart off for a moment.
-  drift: ix => { const done = new Set(); ix.forEach((i, k) => { const d = trip.days[i], c = cityFor(d); if (!c) return; const pl = buildPlan(d); if (!pl || pl.error || !pl.stops.length) return;
-      const f = pl.stops[0].place; c.sites.unshift(Object.assign({}, f, { id: "heart-test-mustsee-" + k, name: "Heart Test Must-See " + (k + 1), mustSee: true, minutes: 20, quick: false, lat: +f.lat + 0.0005, lng: +f.lng + 0.0005, oh: null, hours: null, closed: null, alias: [] }));
+  // A day locked with no stops (the Dec 4 class) gets an open place beside where it starts, which it would take at any hour
+  // if its lock were not held.
+  drift: ix => { const done = new Set(); ix.forEach((i, k) => { const d = trip.days[i], c = cityFor(d); if (!c) return; const pl = buildPlan(d); if (!pl || pl.error) return;
+      if (!pl.stops.length) { const w = dayWindowSafe(d, c), O = w && w.head && w.head[w.head.length - 1], t = allSites(c).find(s => s && !s.far && !s.classic && s.town == null && !s.acrossWater && KEngine.fin(s.lat));
+        if (O && KEngine.fin(O.lat) && t) c.sites.unshift(Object.assign({}, t, { id: "heart-test-mustsee-" + k, name: "Heart Test Must-See Square " + (k + 1), category: "square", kind: "", mustSee: true, minutes: 20, quick: false, indoor: false, lat: +O.lat + 0.0005, lng: +O.lng + 0.0005, oh: null, hours: null, closed: null, alias: [], onWalk: undefined, guide: undefined, srcOnly: false, posDoubt: false, roadGap: 0, show: null, travel: undefined, access: undefined, tickets: undefined, howToSee: undefined })); }
+      else { const f = pl.stops[0].place; c.sites.unshift(Object.assign({}, f, { id: "heart-test-mustsee-" + k, name: "Heart Test Must-See " + (k + 1), mustSee: true, minutes: 20, quick: false, lat: +f.lat + 0.0005, lng: +f.lng + 0.0005, oh: null, hours: null, closed: null, alias: [] })); }
       const r0 = (c.restaurants || []).find(r => r && !r.generic && KEngine.fin(r.lat)); if (r0) pl.stops.forEach((s, n) => c.restaurants.unshift(Object.assign({}, r0, { name: "Heart Test Taverna " + (k + 1) + "-" + (n + 1), lat: +s.place.lat + 0.0002, lng: +s.place.lng + 0.0002 })));
       if (!done.has(c)) { done.add(c); (c.restaurants || []).forEach(r => { r.top = !r.top; r.recommended = !r.recommended; }); } });
     dataGen++; planGen++; render(); },
@@ -21459,8 +21629,12 @@ if (typeof window !== "undefined") window.__kairouteReady = { state: i => readyS
     const c = cityFor(d), f = pl.stops[0].place; c.sites.unshift(Object.assign({}, f, { id: "heart-test-old", name: "Heart Test Old Must-See", mustSee: true, minutes: 20, quick: false, lat: +f.lat - 0.0005, lng: +f.lng - 0.0005, oh: null, hours: null, closed: null, alias: [] }));
     dataGen++; planGen++; render(); return ids.map(String); },
   ids: i => { const pl = buildPlan(trip.days[i]); return pl && !pl.error ? pl.stops.map(s => String(s.place.id)) : []; },
-  setStart: (i, t) => { trip.days[i].startTime = t; save(); dataGen++; render(); },
-  without: i => { const d = trip.days[i], keep = d.ready; delete d.ready; dataGen++; const s = readyDays().map(x => window.__kairouteReady.shape(trip.days.indexOf(x))).join(" | "); d.ready = keep; dataGen++; render(); return s; },
+  // The day's own times as the planner reads them (minutes after midnight): the heart check makes a day with no stops.
+  win: i => { const d = trip.days[i], c = d && cityFor(d), w = c && dayWindowSafe(d, c); return w && !w.error ? { start: w.start, endBy: w.endBy, straight: !!w.straight } : null; },
+  setStart: (i, t) => { const was = trip.days[i].startTime; trip.days[i].startTime = t; save(); dataGen++; render(); return was; },
+  // Only a look (trying: R-28, E97): with the heart off, the day would otherwise be ticked from the plan made meanwhile,
+  // and keep those ticks once its heart is back (Dec 17: the heart check's next part then saw a changed day).
+  without: i => { const d = trip.days[i], keep = d.ready; delete d.ready; dataGen++; let s = ""; try { s = trying(() => readyDays().map(x => window.__kairouteReady.shape(trip.days.indexOf(x))).join(" | ")); } finally { d.ready = keep; dataGen++; } render(); return s; },
   plan: i => { const pl = buildPlan(trip.days[i]); return pl && !pl.error ? { over: !!pl.over, locked: !!pl.locked, why: pl.lockBroken || "", lock: trip.days[i].ready && trip.days[i].ready.lock ? trip.days[i].ready.lock.t : null } : null; },
   newData: i => { const d = trip.days[i], c = cityFor(d), pl = buildPlan(d), first = pl.stops[0].place;
     c.sites.push(Object.assign({}, first, { id: "lock-test-mustsee", name: "Lock Test Must-See", mustSee: true, minutes: 15, quick: false, oh: null, hours: null, closed: null, bonus: false, lat: +first.lat + 0.0006, lng: +first.lng + 0.0006 }));
@@ -22186,6 +22360,14 @@ function rules(text, info = {}) {
   if (P.allAboard != null && back != null && back > P.allAboard - 30) add('S1', 'spare before all aboard', `back-by ${clock(back)} is less than 30 min before all aboard ${clock(P.allAboard)}`);
   if (P.ashore != null) { const first = P.rows.find(r => r.key === 'S'); if (first && first.leave != null && first.leave < P.ashore - 1) add('S1', 'ashore first', `leaves the ship ${clock(first.leave)}, before ashore ${clock(P.ashore)}`); }
   if (hard) P.rides.filter(r => r.to && r.to.key === 'E').forEach(r => { if (/about \d+ ?min|approximately|roughly/i.test(r.head)) add('S1', 'checked ride back', `the ride back is a guide's rough figure: "${r.head}"`); });
+  // R-49 (E111): a ride back timed on a departure says when it gets there; the rows agree with it (leaving + its minutes,
+  // the end row's arrival) and the time left before the back-by is said as spare, never folded into the ride's own time.
+  P.rides.filter(r => r.to && r.to.key === 'E').forEach(r => { const n = r.notes.join(' '), g = /It gets you there about (\d{1,2}:\d\d\s*[ap]m), with ((?:\d+ h ?)?(?:\d+ min)?) to spare before (\d{1,2}:\d\d\s*[ap]m)/.exec(n); if (!g) return;
+    const at = T(g[1]), sp = dur(g[2]), by = T(g[3]), left = r.from.until != null ? r.from.until : r.from.leave; if (at == null || by == null) return;
+    if (sp == null || Math.abs(by - at - sp) > 1) add('S1', 'ride back said as it is', `"${g[0]}" does not add up`);
+    if (r.to.arrive != null && Math.abs(r.to.arrive - at) > 1) add('S1', 'ride back said as it is', `the ride back gets there about ${clock(at)}, the end row says ${clock(r.to.arrive)}`);
+    if (left != null && Math.abs(left + r.min - at) > 1) add('S1', 'ride back said as it is', `${r.from.name} left ${clock(left)} + ${r.head} = ${clock(left + r.min)}, but the ride gets there about ${clock(at)}`);
+    if (/Includes [^.]*spare/.test(n)) add('S1', 'ride back said as it is', 'the ride back says when it gets there, and also folds spare time into its own'); });
   // The countdown's own sentence adds up: leaving the last place by its time, the ride there reaches the bags (or other
   // stop on the way) by the time it gives (Nov 23: off the ship and flying out, "Collect your bags by 11:12 am ... From
   // Casa Batlló: taxi or car 26 min, so leave by 11:27 am", 26 min too late, because the bags left at 8:00 were read as the pick-up).
@@ -25299,7 +25481,8 @@ if (typeof window !== "undefined" && window.ENGINE2 && window.KEngine) (function
     // another). Held for the later day too, a day tried with other sights could not eat where the trip's plan would have
     // it eat, and the quick way dropped a sight the full plan fits (Dec 15, the sample trip: the Byzantine Museum in
     // place of the cathedral on the arrival day, lunch beside it at a place a later day had).
-    const eatsOf = j => (((shownMemo.plans[j] || {}).items) || []).filter(x => (x.t === "meal" || x.t === "evening") && x.name && !x.packed && !x.onBoard).map(x => x.name);
+    // (a stop that is also a place to eat is held as one: R-16, E115)
+    const eatsOf = j => (((shownMemo.plans[j] || {}).items) || []).filter(x => (x.t === "meal" || x.t === "evening" || (x.t === "stop" && x.eatPlace)) && x.name && !x.packed && !x.onBoard).map(x => x.name);
     const own = shownMemo && shownMemo.plans ? new Set(eatsOf(ai)) : null;
     const held = own ? trip.days.map((o, j) => j >= ai ? [] : eatsOf(j).filter(n => !own.has(n))) : null;
     const k = keyNow() + "|alone:" + ai + (held ? "|" + strHash(JSON.stringify(held)) : ""), m = recentAlone.get(k); if (m) { recentAlone.delete(k); recentAlone.set(k, m); return m; }
@@ -25554,4 +25737,4 @@ render();
 
 </script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
-<script>(function(){var B="5bb2abd5-1797506458";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
+<script>(function(){var B="2c167ba5-1797567122";function ep(v){return +String(v).split("-").pop()||0}function busy(){return document.body&&document.body.classList.contains("touring-on")}function chk(){if(location.protocol!=="https:"||document.visibilityState!=="visible")return;fetch("version.txt",{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){t=t.trim();if(!t||t===B||ep(t)<=ep(B)||busy())return;var k="kairoute.reloadedTo",s="";try{s=sessionStorage.getItem(k)||"";sessionStorage.setItem(k,t)}catch(e){}if(s===t){var u=new URL(location.href);if(u.searchParams.get("v")===t)return;u.searchParams.set("v",t);location.replace(u.href)}else location.reload()}).catch(function(){})}addEventListener("load",chk);addEventListener("pageshow",function(e){if(e.persisted)chk()});addEventListener("focus",chk);document.addEventListener("visibilitychange",chk);setInterval(chk,300000);if(navigator.serviceWorker)navigator.serviceWorker.addEventListener("message",function(e){if(e.data&&e.data.type==="kairoute-sw"){try{e.source.postMessage({type:"kairoute-alive"})}catch(x){}chk()}})})();</script>
